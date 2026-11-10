@@ -1,8 +1,10 @@
 """Testes de evidência e recusa de generalizações do TrendBot."""
 import json
+import io
 import os
 import sys
 import unittest
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
 
@@ -153,6 +155,94 @@ class TestBotEvidence(unittest.TestCase):
 
         self.assertEqual(bot.ask("O que mostra o vídeo?"), INSUFFICIENT_EVIDENCE_MESSAGE)
         mock_urlopen.assert_not_called()
+
+    @patch.dict(os.environ, {"TRENDBOT_DIAGNOSTICO": "1"})
+    def test_diagnostico_mostra_rota_e_quantidade_de_trechos(self):
+        output = io.StringIO()
+        with redirect_stderr(output):
+            TrendBot(_Retriever([])).ask("O que mostra o vídeo?")
+        diagnostics = json.loads(output.getvalue().split("[Diagnóstico] ", 1)[1])
+        self.assertEqual(diagnostics["route"], "rag")
+        self.assertEqual(diagnostics["retrieved_chunks"], 0)
+        self.assertEqual(diagnostics["fallback_reason"], "no_documents")
+
+    @patch.object(TrendBot, "_generate")
+    def test_tema_aberto_usa_resumos_sem_chamar_llm(self, mock_generate):
+        class _Metrics:
+            last_match_count = 188
+            last_topic_report = {"topic": "bbb26", "count": 188, "videos": [
+                {"id": str(i), "summary": f"Resumo verificado {i}.",
+                 "caption": f"Postagem BBB26 {i}.", "url": f"https://www.tiktok.com/@perfil/video/{i}"}
+                for i in range(1, 4)
+            ]}
+
+            def answer(self, _question):
+                return "Resposta antiga copiada do CSV."
+
+        bot = TrendBot(_Retriever([]), metrics=_Metrics())
+        answer = bot.ask("O que falam sobre BBB26?")
+        self.assertIn("Encontrei 188 vídeos", answer)
+        self.assertNotIn("Resposta antiga copiada", answer)
+        for i in range(1, 4):
+            self.assertIn(f"{i}. [Vídeo ID: {i}] Resumo verificado {i}.", answer)
+            self.assertIn(f"https://www.tiktok.com/@perfil/video/{i}", answer)
+        self.assertEqual(bot.ask("O que falam sobre BBB26?"), answer)
+        mock_generate.assert_not_called()
+
+    @patch.object(TrendBot, "_generate")
+    def test_tema_aberto_preserva_id_e_link_verificados_sem_llm(self, mock_generate):
+        class _Metrics:
+            last_topic_report = {"topic": "tema", "count": 1, "videos": [
+                {"id": "123", "summary": "Uma pessoa apresenta uma receita.",
+                 "caption": "Receita caseira.", "url": "https://www.tiktok.com/@perfil/video/123"}
+            ]}
+
+            def answer(self, _question):
+                return "Resposta antiga."
+
+        answer = TrendBot(_Retriever([]), metrics=_Metrics()).ask("O que falam sobre tema?")
+        self.assertIn("[Vídeo ID: 123] Uma pessoa apresenta uma receita.", answer)
+        self.assertNotIn("999", answer)
+        self.assertIn("https://www.tiktok.com/@perfil/video/123", answer)
+        mock_generate.assert_not_called()
+
+    @patch("src.bot.urllib.request.urlopen")
+    def test_resposta_calculada_recebe_link_sem_chamar_llm(self, mock_urlopen):
+        class _Metrics:
+            def answer(self, _question):
+                return "[Vídeo ID: 123] tem 10 visualizações."
+
+            def video_details(self, _ids):
+                return {"123": {"id": "123", "summary": "Pessoa prepara uma receita simples. Fim.",
+                                "url": "https://www.tiktok.com/@perfil/video/123"}}
+
+        answer = TrendBot(_Retriever([]), metrics=_Metrics()).ask("Qual vídeo tem mais visualizações?")
+        self.assertIn("10 visualizações", answer)
+        self.assertIn("[Vídeo ID: 123] Pessoa prepara uma receita simples.", answer)
+        self.assertNotIn("O CSV descreve:", answer)
+        self.assertIn("https://www.tiktok.com/@perfil/video/123", answer)
+        mock_urlopen.assert_not_called()
+
+    @patch("src.bot.urllib.request.urlopen")
+    def test_resposta_rag_recebe_link_do_id_citado(self, mock_urlopen):
+        class _Metrics:
+            def answer(self, _question):
+                return None
+
+            def video_details(self, _ids):
+                return {"123": {"id": "123", "url": "https://www.tiktok.com/@perfil/video/123"}}
+
+        mock_urlopen.return_value = _Response({"response": "O vídeo mostra uma receita [Vídeo ID: 123]."})
+        bot = TrendBot(_Retriever([_document("123")]), metrics=_Metrics())
+        answer = bot.ask("O que o vídeo mostra?")
+        self.assertIn("O vídeo mostra uma receita [Vídeo ID: 123].", answer)
+        self.assertIn("https://www.tiktok.com/@perfil/video/123", answer)
+
+    def test_link_sem_id_correspondente_nao_e_exibido(self):
+        bot = TrendBot(_Retriever([]))
+        video = {"id": "123", "url": "https://www.tiktok.com/@perfil/video/999"}
+        self.assertEqual(bot._video_link(video), "")
+
 
 
 if __name__ == "__main__":

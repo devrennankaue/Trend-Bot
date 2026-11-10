@@ -29,3 +29,4 @@ benchmark/reports/
 benchmark/*.csv
 resultados_benchmark.csv
 data/chroma_ollama_db/indice_ollama.sqlite
+data/chroma_ollama_db/video_facts.sqlite*

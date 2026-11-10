@@ -1,10 +1,15 @@
 """Orquestrador do TrendBot usando a API local do Ollama."""
 import json
+import os
 import re
+import sys
+import time
+import urllib.parse
 import urllib.request
 from typing import Dict, List
 
-from .config import (DEFAULT_RETRIEVAL_K, DEFAULT_KEEP_ALIVE, DEFAULT_MODEL, DEFAULT_OLLAMA_URL, DEFAULT_TEMPERATURE,
+from .config import (DEFAULT_RETRIEVAL_K, DEFAULT_KEEP_ALIVE, DEFAULT_MAX_GENERATION_TOKENS,
+                     DEFAULT_MODEL, DEFAULT_OLLAMA_URL, DEFAULT_TEMPERATURE,
                      INSUFFICIENT_EVIDENCE_MESSAGE, PROMPT_TEMPLATE)
 
 
@@ -20,6 +25,7 @@ class TrendBot:
         self.metrics = metrics
         self.base_k = getattr(retriever, "k", DEFAULT_RETRIEVAL_K)
         self.chat_history: List[str] = []
+        self._diagnostics = {}
 
     def _answer(self, question: str, history: str) -> str:
         population_request = self._requires_population_comparison(question)
@@ -28,6 +34,7 @@ class TrendBot:
             target_k = max(self.base_k, DEFAULT_RETRIEVAL_K)
             self.retriever.get_retriever(k=target_k,
                                          hashtag_filter=getattr(self.retriever, "hashtag_filter", None))
+        retrieval_started = time.perf_counter()
         documents = self.retriever.search(question)
         terms = self._subject_terms(question)
         if terms and hasattr(self.retriever, "find_examples"):
@@ -37,12 +44,17 @@ class TrendBot:
                        for document in documents):
                 documents = self.retriever.find_examples(terms) or documents
         video_ids = self._video_ids(documents)
+        self._diagnostics.update(search_seconds=round(time.perf_counter() - retrieval_started, 3),
+                                 retrieved_chunks=len(documents), distinct_videos=len(video_ids))
         if not documents:
+            self._diagnostics["fallback_reason"] = "no_documents"
             return INSUFFICIENT_EVIDENCE_MESSAGE
         if population_request:
             examples = self._pattern_examples(question, documents)
             if not examples:
+                self._diagnostics["fallback_reason"] = "population_without_examples"
                 return INSUFFICIENT_EVIDENCE_MESSAGE
+            self._diagnostics["fallback_reason"] = "population_requires_count"
             answer, cited_ids = examples
             sources = ", ".join(f"Vídeo ID: {video_id}" for video_id in cited_ids)
             return ("A busca encontrou estes exemplos relacionados à pergunta, mas não calculou "
@@ -61,6 +73,7 @@ class TrendBot:
                                "Não afirme que são um formato típico do corpus nem que "
                                "a viralidade foi comprovada.")
         prompt = PROMPT_TEMPLATE.format(chat_history=history, context=context, question=scoped_question)
+        self._diagnostics["prompt_chars"] = len(prompt)
         answer = self._generate(prompt)
         cited_ids = re.findall(r"\[Vídeo ID:\s*([^\]]+)\]", answer)
         model_abstained = answer.startswith("Com base no corpus atual") or answer == INSUFFICIENT_EVIDENCE_MESSAGE
@@ -75,10 +88,18 @@ class TrendBot:
                 not self._claims_have_sources(answer, set(video_ids))):
             examples = self._pattern_examples(question, documents)
             if not examples:
+                self._diagnostics["fallback_reason"] = "insufficient_evidence"
                 return INSUFFICIENT_EVIDENCE_MESSAGE
+            self._diagnostics["fallback_reason"] = ("model_abstained" if model_abstained
+                                                     else "missing_or_invalid_citations")
             answer, cited_ids = examples
             sources = ", ".join(f"Vídeo ID: {video_id}" for video_id in cited_ids)
-            return ("Não encontrei evidência suficiente para responder à pergunta inteira. "
+            caveat = ""
+            if pattern_request:
+                caveat = "Os exemplos recuperados não estabelecem um formato típico para todo o corpus. "
+                if "viral" in question.lower():
+                    caveat += "O projeto ainda não definiu um critério de viralidade. "
+            return (caveat + "Não encontrei evidência suficiente para responder à pergunta inteira. "
                     "Estes registros do corpus tratam de termos relacionados:\n\n"
                     f"{answer}\n\nFontes do corpus: {sources}.")
         sources = ", ".join(f"Vídeo ID: {video_id}" for video_id in dict.fromkeys(cited_ids))
@@ -90,12 +111,74 @@ class TrendBot:
         return f"{answer}\n\nFontes do corpus: {sources}." if sources else answer
 
     def _generate(self, prompt: str) -> str:
-        payload = json.dumps({"model": self.model_name, "prompt": prompt, "stream": False,
-                              "keep_alive": self.keep_alive, "options": {"temperature": self.temperature}}).encode("utf-8")
+        started = time.perf_counter()
+        request_data = {"model": self.model_name, "prompt": prompt, "stream": False,
+                        "keep_alive": self.keep_alive,
+                        "options": {"temperature": self.temperature,
+                                    "num_predict": DEFAULT_MAX_GENERATION_TOKENS}}
+        payload = json.dumps(request_data).encode("utf-8")
         request = urllib.request.Request(f"{self.base_url}/api/generate", data=payload,
                                          headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(request, timeout=300) as response:
-            return json.loads(response.read().decode("utf-8")).get("response", "").strip()
+        try:
+            with urllib.request.urlopen(request, timeout=300) as response:
+                return json.loads(response.read().decode("utf-8")).get("response", "").strip()
+        finally:
+            self._diagnostics["ollama_calls"] = self._diagnostics.get("ollama_calls", 0) + 1
+            self._diagnostics["ollama_seconds"] = round(
+                self._diagnostics.get("ollama_seconds", 0) + time.perf_counter() - started, 3)
+
+    @staticmethod
+    def _video_link(video):
+        url = video.get("url", "")
+        parsed = urllib.parse.urlparse(url)
+        if (parsed.scheme == "https" and parsed.hostname and
+                (parsed.hostname == "tiktok.com" or parsed.hostname.endswith(".tiktok.com")) and
+                str(video.get("id", "")) in parsed.path):
+            return url
+        return ""
+
+    def _with_video_links(self, answer: str, explain: bool = False) -> str:
+        if self.metrics is None or not hasattr(self.metrics, "video_details"):
+            return answer
+        cited_ids = list(dict.fromkeys(re.findall(r"\[Vídeo ID:\s*([^\]]+)\]", answer)))
+        if not cited_ids:
+            return answer
+        details = self.metrics.video_details(cited_ids)
+        links = []
+        described = 0
+        for video_id in cited_ids:
+            video = details.get(video_id, {})
+            link = self._video_link(video)
+            summary = video.get("summary", "")
+            first_sentence = re.split(r"(?<=[.!?])\s+", summary, maxsplit=1)[0] if summary else ""
+            description = (first_sentence if explain and described < 3 and first_sentence
+                           and first_sentence not in answer else "")
+            if description:
+                described += 1
+            new_link = link if link and link not in answer else ""
+            if description or new_link:
+                card = f"- [Vídeo ID: {video_id}]"
+                if description:
+                    card += f" {description}"
+                if new_link:
+                    card += f" Link: {new_link}"
+                links.append(card)
+        return answer + ("\n\nVídeos citados para conferir:\n" + "\n".join(links) if links else "")
+
+    def _present_topic_report(self, report: Dict) -> str:
+        videos = report["videos"]
+        lines = []
+        for number, video in enumerate(videos, 1):
+            explanation = video["summary"] or "O corpus não descreve este vídeo com detalhes suficientes."
+            card = f"{number}. [Vídeo ID: {video['id']}] {explanation}"
+            link = self._video_link(video)
+            card += f"\n   Link: {link}" if link else "\n   Link não disponível no CSV."
+            lines.append(card)
+        return (f"Encontrei {report['count']} vídeos que mencionam '{report['topic']}' "
+                f"nos textos do corpus selecionado. Entre os {len(videos)} mais vistos:\n\n" +
+                "\n\n".join(lines) +
+                "\n\nEsses exemplos mostram postagens sobre o tema; a base não contém "
+                "as opiniões dos comentários.")
 
     @staticmethod
     def _video_ids(documents: List[Dict]) -> List[str]:
@@ -187,15 +270,34 @@ class TrendBot:
         return ("\n".join(examples), cited_ids) if examples else None
 
     def ask(self, question: str) -> str:
-        normalized = re.sub(r"[^\w\s]", "", question.lower()).strip()
-        if normalized in {"oi", "ola", "olá", "bom dia", "boa tarde", "boa noite", "quem e voce", "quem é você"}:
-            return "TrendBot-BR: análise factual do corpus de vídeos do TikTok no Brasil."
-        if self.metrics is not None:
-            metric_answer = self.metrics.answer(question)
-            if metric_answer is not None:
-                self.chat_history.extend([f"Usuário: {question}", f"TrendBot: {metric_answer}"])
-                return metric_answer
-        history = "\n".join(self.chat_history[-4:]) or "Nenhuma conversa anterior."
-        answer = self._answer(question, history)
-        self.chat_history.extend([f"Usuário: {question}", f"TrendBot ({self.model_name}): {answer}"])
-        return answer
+        started = time.perf_counter()
+        self._diagnostics = {"route": "rag"}
+        try:
+            normalized = re.sub(r"[^\w\s]", "", question.lower()).strip()
+            if normalized in {"oi", "ola", "olá", "bom dia", "boa tarde", "boa noite", "quem e voce", "quem é você"}:
+                self._diagnostics["route"] = "greeting"
+                return "TrendBot-BR: análise factual do corpus de vídeos do TikTok no Brasil."
+            if self.metrics is not None:
+                metric_answer = self.metrics.answer(question)
+                if metric_answer is not None:
+                    self._diagnostics["route"] = "corpus_metrics"
+                    matched = getattr(self.metrics, "last_match_count", None)
+                    if matched is not None:
+                        self._diagnostics["matched_videos"] = matched
+                    topic_report = getattr(self.metrics, "last_topic_report", None)
+                    if topic_report and topic_report["videos"]:
+                        self._diagnostics["route"] = "topic_explanations"
+                        metric_answer = self._present_topic_report(topic_report)
+                    else:
+                        metric_answer = self._with_video_links(metric_answer, explain=True)
+                    self.chat_history.extend([f"Usuário: {question}", f"TrendBot: {metric_answer}"])
+                    return metric_answer
+            history = "\n".join(self.chat_history[-4:]) or "Nenhuma conversa anterior."
+            answer = self._answer(question, history)
+            answer = self._with_video_links(answer)
+            self.chat_history.extend([f"Usuário: {question}", f"TrendBot ({self.model_name}): {answer}"])
+            return answer
+        finally:
+            if os.getenv("TRENDBOT_DIAGNOSTICO") == "1":
+                self._diagnostics["total_seconds"] = round(time.perf_counter() - started, 3)
+                print("[Diagnóstico] " + json.dumps(self._diagnostics, ensure_ascii=False), file=sys.stderr)

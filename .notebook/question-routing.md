@@ -11,9 +11,13 @@ Flow: `main.py:main()` → `src/bot.py:TrendBot.ask()` → `src/corpus_metrics.p
 - Para vídeos presentes no corpus selecionado, `src/corpus_metrics.py:CorpusMetrics.example_summaries()` fornece frases completas do resumo à resposta alternativa, removendo alegações de potencial de viralização.
 - Ranking de vídeos com menção textual a humor por visualizações: `src/corpus_metrics.py:CorpusMetrics._humor_views_answer()`. Filtro provisório no início do resumo ou descrição visual, sem rótulo validado de conteúdo.
 - Consultas abertas sobre assuntos usam `src/corpus_metrics.py:CorpusMetrics._topic_answer()` no CSV selecionado; a resposta cita exemplos e não interpreta comentários.
+- `src/corpus_metrics.py:CorpusMetrics._topic_answer()` guarda três registros em `last_topic_report`; `src/bot.py:TrendBot._present_topic_report()` mostra resumos, IDs e links vindos do CSV sem chamar o Ollama. `src/bot.py:TrendBot._with_video_links()` acrescenta links verificados às demais respostas com IDs citados.
+- Assuntos associados usam menções textuais para selecionar vídeos e `assuntos_llm` para contar termos recorrentes por vídeo. `src/corpus_metrics.py:CorpusMetrics._associated_topic_answer()` não exige que o tema pertença às dez categorias de `src/genre_analysis.py`; as categorias ficam restritas à comparação exploratória de engajamento.
+- Consultas sobre quem aparece em vídeos de um tema usam `src/corpus_metrics.py:CorpusMetrics._people_topic_answer()` e o cache `src/video_facts.py:load_names()`. `scripts/extrair_pessoas.py` prepara os nomes por vídeo antes da conversa; uma descrição alterada invalida seu cache. Em 2026-11-05, futebol selecionou 787 descrições e um lote experimental de seis levou 283,5 s em CPU.
+- Diagnóstico opcional: `src/bot.py:TrendBot.ask()` registra rota, tempos, trechos, chamadas ao Ollama e motivo de resposta alternativa quando `TRENDBOT_DIAGNOSTICO=1`.
 - `src/retriever.py:TrendRetriever.search()` combina até dois candidatos com correspondência lexical com a seleção semântica. Em 2026-11-04, a busca semântica sozinha perdeu o ID verificado `7629013107884444946` para desengasgo; a busca combinada o trouxe em primeiro lugar.
 - `src/analytics.py:TrendAnalytics.answer()` é um caminho antigo separado, sem uso em `main.py`.
 - `evaluation/perguntas_referencia.csv` inclui perguntas com IDs de fonte para recuperação e perguntas calculadas sem IDs de recuperação.
 - No corpus selecionado de 2026-11-04, `classificacao_conteudo` e `hashtags_postagem` não têm valores preenchidos. Revalidar se o CSV mudar.
 
-Updated: 2026-11-04
+Updated: 2026-11-05

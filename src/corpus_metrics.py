@@ -1,29 +1,25 @@
 """Consultas calculadas sobre todo o corpus de pesquisa selecionado."""
 import csv
-import json
 import re
 import unicodedata
-import urllib.request
 from collections import Counter
 from typing import Optional
 
-from .config import DEFAULT_MODEL, DEFAULT_OLLAMA_URL
-from .genre_analysis import classify_genres, compare_engagement
+from .genre_analysis import compare_engagement
+from .video_facts import load_names
 
 
 class CorpusMetrics:
     HUMOR_TERMS = re.compile(r"\b(humor\w*|comed\w*|comic\w*|piad\w*|engrac\w*)\b")
-    TOPIC_ALIASES = {
-        "beleza": "Beleza e moda",
-        "esportes": "Esportes",
-        "culinaria": "Culinária",
-        "games": "Games",
-        "saude": "Saúde",
-        "animais": "Animais",
-    }
-
+    TOPIC_STOPWORDS = {"sobre", "entre", "para", "como", "com", "pela", "pelo", "pelas",
+                       "pelos", "uma", "umas", "uns", "mais", "menos", "video", "videos",
+                       "tiktok", "conteudo", "conteudos", "destaques", "analises", "debates",
+                       "expectativas", "momentos", "brasileiro", "brasileira", "brasileiros",
+                       "brasileiras"}
     def __init__(self, csv_path: str):
         self.csv_path = csv_path
+        self.last_match_count = None
+        self.last_topic_report = None
 
     @staticmethod
     def _normalize(text: str) -> str:
@@ -88,6 +84,24 @@ class CorpusMetrics:
                     break
         return summaries
 
+    def video_details(self, video_ids):
+        """Busca dados de apresentação dos IDs citados, sem depender do índice RAG."""
+        wanted = set(map(str, video_ids))
+        details = {}
+        if not wanted:
+            return details
+        with open(self.csv_path, encoding="utf-8-sig", newline="") as csv_file:
+            for row in csv.DictReader(csv_file):
+                video_id = self._value(row, "IDPostagemFonte")
+                if video_id in wanted:
+                    details[video_id] = {"id": video_id,
+                                         "summary": self._factual_summary(row),
+                                         "caption": " ".join(self._value(row, "postagem").split()),
+                                         "url": self._value(row, "URL")}
+                if len(details) == len(wanted):
+                    break
+        return details
+
     def _humor_views_answer(self, rows, normalized):
         requested = re.search(r"\btop\s+(\d{1,2})\b", normalized)
         limit = min(int(requested.group(1)), 20) if requested else 5
@@ -141,23 +155,32 @@ class CorpusMetrics:
         matches = [row for row in rows if any(
             topic in self._normalize(self._value(row, field)) for field in fields
         )]
+        self.last_match_count = len(matches)
         if not matches:
             return f"Não encontrei menções a '{topic}' nos textos dos {len(rows)} vídeos do corpus selecionado."
         matches.sort(key=lambda row: self._number(row, ("plays_mais_recente",)) or 0, reverse=True)
-        lines = []
-        for row in matches[:5]:
+        selected = []
+        seen_ids = set()
+        for row in matches:
             video_id = self._value(row, "IDPostagemFonte")
-            if not video_id:
+            if not video_id or video_id in seen_ids:
                 continue
-            summary = self._factual_summary(row) or "O corpus não traz um resumo descritivo para este vídeo."
-            line = f"- [Vídeo ID: {video_id}] {summary}"
-            caption = self._value(row, "postagem")
+            seen_ids.add(video_id)
+            selected.append({"id": video_id,
+                             "summary": self._factual_summary(row),
+                             "caption": " ".join(self._value(row, "postagem").split()),
+                             "url": self._value(row, "URL")})
+            if len(selected) == 3:
+                break
+        self.last_topic_report = {"topic": topic, "count": len(matches),
+                                  "videos": selected}
+        lines = []
+        for video in selected:
+            line = f"- [Vídeo ID: {video['id']}] {video['summary'] or 'O resumo não descreve o vídeo.'}"
+            caption = video["caption"]
             if topic in self._normalize(caption):
-                caption = " ".join(caption.split())
-                if len(caption) > 180:
-                    caption = caption[:180].rsplit(" ", 1)[0] + "…"
-                line += f" Postagem: “{caption}”"
-            link = self._value(row, "URL")
+                line += f" Postagem: “{caption[:180]}{'…' if len(caption) > 180 else ''}”"
+            link = video["url"]
             if link:
                 line += f" Link: {link}"
             lines.append(line)
@@ -181,49 +204,50 @@ class CorpusMetrics:
         return topic if 3 <= len(topic) <= 40 and len(topic.split()) <= 4 else None
 
     def _associated_topic_answer(self, topic):
-        """Conta categorias associadas em vídeos distintos do CSV, sem depender do top-k do RAG."""
-        target_group = self.TOPIC_ALIASES.get(topic)
-        subject_groups = set(classify_genres({"resumo": topic}))
-        if target_group:
-            subject_groups.add(target_group)
-        grouped = {}
+        """Conta termos de rótulos de assuntos em vídeos que mencionam o tema."""
         target_ids = set()
+        terms_by_video = Counter()
+        term_sources = {}
+        labeled = 0
+        fields = ("assuntos_llm", "postagem", "resumo", "descricaoVideo", "transcricaoVideo")
+        topic_pattern = re.compile(r"(?<!\w)" + re.escape(topic) + r"(?!\w)")
         with open(self.csv_path, encoding="utf-8-sig", newline="") as csv_file:
             for row in csv.DictReader(csv_file):
                 video_id = self._value(row, "IDPostagemFonte")
                 if not video_id or video_id in target_ids:
                     continue
-                groups = classify_genres(row)
-                if target_group:
-                    if target_group not in groups:
-                        continue
-                else:
-                    evidence = " ".join(self._value(row, field) for field in
-                                        ("assuntos_llm", "postagem", "resumo", "descricaoVideo"))
-                    if not re.search(r"(?<!\w)" + re.escape(topic) + r"(?!\w)",
-                                     self._normalize(evidence)):
-                        continue
+                evidence = " ".join(self._value(row, field) for field in fields)
+                if not topic_pattern.search(self._normalize(evidence)):
+                    continue
                 target_ids.add(video_id)
-                for group in groups:
-                    if group not in subject_groups:
-                        grouped.setdefault(group, []).append(row)
+                labels = self._normalize(self._value(row, "assuntos_llm"))
+                if labels:
+                    labeled += 1
+                    terms = set(re.findall(r"[a-z]{4,}", labels))
+                    terms.difference_update(self.TOPIC_STOPWORDS)
+                    terms.difference_update(re.findall(r"[a-z]{4,}", topic))
+                    terms_by_video.update(terms)
+                    for term in terms:
+                        term_sources.setdefault(term, video_id)
 
         if not target_ids:
-            return f"Não encontrei vídeos classificados ou mencionando '{topic}' no corpus selecionado."
-        leaders = sorted(grouped.items(), key=lambda item: (-len(item[1]), item[0]))[:5]
-        if not leaders:
-            return (f"Encontrei {len(target_ids)} vídeos relacionados a '{topic}', mas nenhum recebeu "
-                    "uma segunda categoria pelas regras atuais de classificação.")
+            self.last_match_count = 0
+            return f"Não encontrei menções textuais a '{topic}' no corpus selecionado."
+        self.last_match_count = len(target_ids)
+        video_label = "vídeo" if len(target_ids) == 1 else "vídeos"
+        common_terms = terms_by_video.most_common(6)
+        if not common_terms:
+            return (f"Encontrei {len(target_ids)} {video_label} com menção textual a '{topic}', mas "
+                    "os rótulos de assuntos desses vídeos não permitem listar termos associados.")
         lines = []
-        for group, rows in leaders:
-            exemplar = max(rows, key=lambda row: self._number(row, ("plays_mais_recente",)) or 0)
-            video_id = self._value(exemplar, "IDPostagemFonte")
-            lines.append(f"- {group}: {len(rows)} vídeo(s), por exemplo [Vídeo ID: {video_id}].")
-        return (f"Nos {len(target_ids)} vídeos relacionados a '{topic}' no corpus selecionado, "
-                "estas categorias também foram identificadas:\n" + "\n".join(lines) +
-                "\nA contagem é por vídeo e as categorias podem se sobrepor. "
-                "A classificação usa termos de assuntos, postagens e resumos; ela é exploratória "
-                "e não confirma que os temas sejam centrais em cada vídeo.")
+        for term, count in common_terms:
+            lines.append(f"- {term}: {count} vídeo(s), por exemplo [Vídeo ID: {term_sources[term]}].")
+        return (f"Encontrei {len(target_ids)} {video_label} com menção textual a '{topic}' no corpus selecionado. "
+                f"Termos recorrentes nos rótulos de assuntos de {labeled} desses vídeos:\n" +
+                "\n".join(lines) +
+                "\nA contagem é por vídeo. Os rótulos são automáticos e não cobrem todos os registros. "
+                "Uma menção não confirma que o tema seja central no vídeo; termos semelhantes podem "
+                "aparecer separados.")
 
     @staticmethod
     def _people_topic(normalized):
@@ -241,53 +265,29 @@ class CorpusMetrics:
             matches = [row for row in csv.DictReader(csv_file) if any(
                 topic in self._normalize(self._value(row, field)) for field in fields
             )]
-        described = [(self._value(row, "IDPostagemFonte"), self._value(row, "descricaoVideo"))
-                     for row in matches if self._value(row, "IDPostagemFonte")
-                     and self._value(row, "descricaoVideo")]
+        self.last_match_count = len(matches)
+        described = list({self._value(row, "IDPostagemFonte"): self._value(row, "descricaoVideo")
+                          for row in matches if self._value(row, "IDPostagemFonte")
+                          and self._value(row, "descricaoVideo")}.items())
         if not matches:
             return f"Não encontrei vídeos com menção a '{topic}' no corpus selecionado."
         if not described:
             return (f"Encontrei {len(matches)} vídeos sobre '{topic}', mas nenhum tem descrição visual "
                     "com a qual identificar quem aparece.")
 
-        counts = Counter()
+        saved = load_names(described)
+        if len(saved) < len(described):
+            return (f"Encontrei {len(matches)} vídeos que mencionam '{topic}', com "
+                    f"{len(described)} descrições visuais. A identificação de pessoas foi preparada "
+                    f"para {len(saved)} dessas descrições; faltam {len(described) - len(saved)}. "
+                    "Ainda não há cobertura suficiente para responder quem costuma aparecer.")
+
         sources = {}
-        try:
-            for start in range(0, len(described), 6):
-                batch = described[start:start + 6]
-                prompt = (
-                    "Extraia nomes de pessoas que a descrição visual afirma aparecer no vídeo. "
-                    "Não inclua lugares, equipes, programas, obras ou pessoas apenas mencionadas como assunto. "
-                    "Não infira identidades. Responda somente JSON no formato "
-                    "{\"videos\":[{\"id\":\"...\",\"names\":[\"Nome exato\"]}]}. "
-                    "Use uma lista vazia quando a descrição não identificar ninguém.\nDados:\n"
-                    + json.dumps([{"id": video_id, "description": description}
-                                  for video_id, description in batch], ensure_ascii=False)
-                )
-                payload = json.dumps({"model": DEFAULT_MODEL, "prompt": prompt, "stream": False,
-                                      "format": "json", "options": {"temperature": 0}}).encode("utf-8")
-                request = urllib.request.Request(f"{DEFAULT_OLLAMA_URL}/api/generate", data=payload,
-                                                 headers={"Content-Type": "application/json"}, method="POST")
-                with urllib.request.urlopen(request, timeout=300) as response:
-                    result = json.loads(response.read().decode("utf-8"))
-                extracted = json.loads(result.get("response", "{}"))
-                descriptions = dict(batch)
-                for item in extracted.get("videos", []):
-                    video_id = str(item.get("id", ""))
-                    description = descriptions.get(video_id)
-                    if not description:
-                        continue
-                    for name in item.get("names", []):
-                        if not isinstance(name, str) or len(name) < 3:
-                            continue
-                        if not re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", description, re.IGNORECASE):
-                            continue
-                        key = self._normalize(name.strip())
-                        sources.setdefault(key, {"name": name.strip(), "ids": set()})["ids"].add(video_id)
-            for key, value in sources.items():
-                counts[key] = len(value["ids"])
-        except (OSError, ValueError, TypeError, KeyError):
-            return "Não foi possível conferir os nomes nas descrições visuais. Verifique o Ollama e tente novamente."
+        for video_id, names in saved.items():
+            for name in names:
+                key = self._normalize(name.strip())
+                sources.setdefault(key, {"name": name.strip(), "ids": set()})["ids"].add(video_id)
+        counts = Counter({key: len(value["ids"]) for key, value in sources.items()})
 
         if not counts:
             return (f"Analisei as descrições visuais de {len(described)} dos {len(matches)} vídeos "
@@ -338,6 +338,8 @@ class CorpusMetrics:
         ))
 
     def answer(self, question: str) -> Optional[str]:
+        self.last_match_count = None
+        self.last_topic_report = None
         normalized = self._normalize(question)
         associated_topic = self._associated_topic(normalized)
         if associated_topic:

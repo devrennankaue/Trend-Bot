@@ -3,6 +3,7 @@ import csv
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from src.corpus_metrics import CorpusMetrics
 
@@ -134,17 +135,21 @@ class TestCorpusMetrics(unittest.TestCase):
         self.assertEqual(self.metrics.example_summaries(["111"]),
                          {"111": "Homem conta uma piada. O vídeo tem cortes rápidos."})
 
-    def test_assuntos_associados_contam_o_corpus_e_excluem_beleza_incidental(self):
+    def test_assuntos_associados_contam_mencoes_sem_categorias_fixas(self):
         with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False,
                                          encoding="utf-8", newline="") as fixture:
             path = fixture.name
-            writer = csv.DictWriter(fixture, fieldnames=["IDPostagemFonte", "resumo", "postagem"])
+            writer = csv.DictWriter(fixture, fieldnames=["IDPostagemFonte", "resumo", "postagem", "assuntos_llm"])
             writer.writeheader()
             writer.writerows([
-                {"IDPostagemFonte": "111", "resumo": "Tutorial de maquiagem com coreografia de dança."},
-                {"IDPostagemFonte": "222", "resumo": "Resenha de batom acompanhada de uma piada."},
-                {"IDPostagemFonte": "333", "resumo": "Corredora mostra a beleza das paisagens."},
-                {"IDPostagemFonte": "444", "resumo": "Partida de futebol acompanhada de uma piada."},
+                {"IDPostagemFonte": "111", "resumo": "Tutorial de beleza com coreografia de dança.",
+                 "assuntos_llm": "Maquiagem e dança"},
+                {"IDPostagemFonte": "222", "resumo": "Resenha de beleza com batom.",
+                 "assuntos_llm": "Maquiagem e dicas"},
+                {"IDPostagemFonte": "333", "resumo": "Corredora mostra a beleza das paisagens.",
+                 "assuntos_llm": "Paisagens e corrida"},
+                {"IDPostagemFonte": "444", "resumo": "Partida de futebol acompanhada de uma piada.",
+                 "assuntos_llm": "Futebol e humor"},
             ])
         try:
             answer = CorpusMetrics(path).answer("Que assuntos aparecem junto com conteúdo de beleza?")
@@ -152,14 +157,72 @@ class TestCorpusMetrics(unittest.TestCase):
         finally:
             os.unlink(path)
 
-        self.assertIn("Nos 2 vídeos relacionados a 'beleza'", answer)
-        self.assertIn("Música e dança: 1 vídeo(s)", answer)
-        self.assertIn("Humor e memes: 1 vídeo(s)", answer)
-        self.assertNotIn("[Vídeo ID: 333]", answer)
+        self.assertIn("Encontrei 3 vídeos com menção textual a 'beleza'", answer)
+        self.assertIn("maquiagem: 2 vídeo(s)", answer)
+        self.assertIn("Uma menção não confirma que o tema seja central", answer)
+        self.assertNotIn("Grupos amplos", answer)
 
-        self.assertIn("Nos 1 vídeos relacionados a 'futebol'", football_answer)
-        self.assertIn("Humor e memes: 1 vídeo(s)", football_answer)
+        self.assertIn("Encontrei 1 vídeo com menção textual a 'futebol'", football_answer)
+        self.assertIn("humor: 1 vídeo(s)", football_answer)
         self.assertNotIn("Esportes:", football_answer)
+
+    def test_assuntos_associados_aceitam_tema_fora_dos_grupos_fixos(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False,
+                                         encoding="utf-8", newline="") as fixture:
+            path = fixture.name
+            writer = csv.DictWriter(fixture, fieldnames=["IDPostagemFonte", "resumo", "assuntos_llm"])
+            writer.writeheader()
+            writer.writerows([
+                {"IDPostagemFonte": "111", "resumo": "Vídeo de astronomia com eclipse.",
+                 "assuntos_llm": "1: Astronomia e observação de eclipse"},
+                {"IDPostagemFonte": "222", "resumo": "Explicação de astronomia sobre eclipse.",
+                 "assuntos_llm": "2: Astronomia e fotografia de eclipse"},
+            ])
+        try:
+            answer = CorpusMetrics(path).answer("Que assuntos aparecem junto com astronomia?")
+        finally:
+            os.unlink(path)
+        self.assertIn("Encontrei 2 vídeos com menção textual a 'astronomia'", answer)
+        self.assertIn("eclipse: 2 vídeo(s)", answer)
+        self.assertIn("[Vídeo ID:", answer)
+
+    @patch("src.corpus_metrics.load_names", return_value={})
+    def test_pergunta_sobre_pessoas_nao_faz_extracao_durante_chat(self, mock_load):
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False,
+                                         encoding="utf-8", newline="") as fixture:
+            path = fixture.name
+            writer = csv.DictWriter(fixture, fieldnames=["IDPostagemFonte", "resumo", "descricaoVideo"])
+            writer.writeheader()
+            writer.writerow({"IDPostagemFonte": "111", "resumo": "Partida de futebol.",
+                             "descricaoVideo": "Neymar aparece em uma partida de futebol."})
+        try:
+            answer = CorpusMetrics(path).answer("Quem costuma aparecer nos vídeos sobre futebol?")
+        finally:
+            os.unlink(path)
+        self.assertIn("faltam 1", answer)
+        self.assertIn("Ainda não há cobertura suficiente", answer)
+        mock_load.assert_called_once()
+
+    @patch("src.corpus_metrics.load_names", return_value={"111": ["Neymar"], "222": ["Neymar"]})
+    def test_pergunta_sobre_pessoas_usa_contagem_por_video_do_cache(self, _mock_load):
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False,
+                                         encoding="utf-8", newline="") as fixture:
+            path = fixture.name
+            writer = csv.DictWriter(fixture, fieldnames=["IDPostagemFonte", "resumo", "descricaoVideo"])
+            writer.writeheader()
+            writer.writerows([
+                {"IDPostagemFonte": "111", "resumo": "Partida de futebol.",
+                 "descricaoVideo": "Neymar aparece em uma partida de futebol."},
+                {"IDPostagemFonte": "222", "resumo": "Outro vídeo de futebol.",
+                 "descricaoVideo": "Neymar conversa com jogadores."},
+            ])
+        try:
+            answer = CorpusMetrics(path).answer("Quem costuma aparecer nos vídeos sobre futebol?")
+        finally:
+            os.unlink(path)
+        self.assertIn("Neymar: 2 vídeo(s)", answer)
+        self.assertIn("[Vídeo ID: 111]", answer)
+        self.assertIn("[Vídeo ID: 222]", answer)
 
     def test_ranking_de_humor_filtra_resumo_e_explica_videos(self):
         answer = self.metrics.answer("Quais vídeos de humor têm mais visualizações e o que mostram?")
