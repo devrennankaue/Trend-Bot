@@ -1,6 +1,6 @@
 """
 TrendBot-BR: Assistente Inteligente de Tendências do TikTok no Brasil
-Arquitetura RAG com índice JSON e modelos locais via Ollama
+Arquitetura RAG com índice SQLite e modelos locais via Ollama
 """
 
 from .config import (

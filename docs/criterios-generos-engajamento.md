@@ -7,7 +7,7 @@ corpus, e os grupos abaixo são criados por regras textuais.
 
 ## Como os grupos são formados
 
-O código em `src/genre_analysis.py` procura termos em `assuntos_llm`, nos
+O código em `src/genre_rules.py` procura termos em `assuntos_llm`, nos
 primeiros 250 caracteres de `postagem` e nos primeiros 400 caracteres de
 `resumo`. Quando não existe resumo, usa o início de `descricaoVideo`. A busca
 ignora diferenças entre maiúsculas e minúsculas e entre letras com e sem
@@ -27,7 +27,9 @@ acento. Um vídeo pode entrar em mais de um grupo.
 | Animais | cachorro, gato, pet, cão, animal, cavalo |
 
 A tabela resume as regras. Os padrões exatos e a ordem de execução ficam em
-`src/genre_analysis.py`.
+`src/genre_rules.py`, que não usa métricas e também serve ao modo cego. A
+comparação com o engajamento fica em `src/genre_analysis.py` e só é usada no
+modo completo (`python main.py --modo completo`).
 
 ## Como o ranking é calculado
 

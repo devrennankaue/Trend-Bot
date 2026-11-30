@@ -16,6 +16,9 @@ class CorpusMetrics:
                        "tiktok", "conteudo", "conteudos", "destaques", "analises", "debates",
                        "expectativas", "momentos", "brasileiro", "brasileira", "brasileiros",
                        "brasileiras"}
+    # Como os exemplos de um tema são escolhidos; o modo cego substitui este critério.
+    EXAMPLE_SELECTION = "mais vistos"
+
     def __init__(self, csv_path: str):
         self.csv_path = csv_path
         self.last_match_count = None
@@ -158,10 +161,9 @@ class CorpusMetrics:
         self.last_match_count = len(matches)
         if not matches:
             return f"Não encontrei menções a '{topic}' nos textos dos {len(rows)} vídeos do corpus selecionado."
-        matches.sort(key=lambda row: self._number(row, ("plays_mais_recente",)) or 0, reverse=True)
         selected = []
         seen_ids = set()
-        for row in matches:
+        for row in self._order_topic_matches(matches):
             video_id = self._value(row, "IDPostagemFonte")
             if not video_id or video_id in seen_ids:
                 continue
@@ -173,7 +175,7 @@ class CorpusMetrics:
             if len(selected) == 3:
                 break
         self.last_topic_report = {"topic": topic, "count": len(matches),
-                                  "videos": selected}
+                                  "videos": selected, "selection": self.EXAMPLE_SELECTION}
         lines = []
         for video in selected:
             line = f"- [Vídeo ID: {video['id']}] {video['summary'] or 'O resumo não descreve o vídeo.'}"
@@ -185,8 +187,12 @@ class CorpusMetrics:
                 line += f" Link: {link}"
             lines.append(line)
         return (f"Encontrei {len(matches)} vídeos que mencionam '{topic}' nos textos do corpus selecionado. "
-                "Exemplos entre os mais vistos:\n" + "\n".join(lines) +
+                f"Exemplos entre os {self.EXAMPLE_SELECTION}:\n" + "\n".join(lines) +
                 "\nA busca cobre postagens e descrições dos vídeos; não resume opiniões dos comentários.")
+
+    def _order_topic_matches(self, matches):
+        """Ordena os vídeos de um tema antes de escolher os exemplos."""
+        return sorted(matches, key=lambda row: self._number(row, ("plays_mais_recente",)) or 0, reverse=True)
 
     @staticmethod
     def _creator_topic(normalized):

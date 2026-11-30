@@ -9,14 +9,17 @@ from typing import Dict, List, Optional
 from .config import (DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE, DEFAULT_EMBEDDING_BATCH_SIZE,
                      DEFAULT_EMBEDDING_MODEL, DEFAULT_OLLAMA_URL, resolver_caminho_csv,
                      resolver_caminho_db)
+from .blind_schema import FILTER_VERSION, forbidden_columns
 from .ollama_embeddings import OllamaEmbeddings
 
 
 class TrendDataIngestor:
-    """Lê o CSV, gera embeddings no Ollama e salva um índice JSON local."""
+    """Lê o CSV, gera embeddings no Ollama e salva um índice SQLite local."""
     def __init__(self, csv_path: Optional[str] = None, persist_directory: Optional[str] = None,
-                 nrows: Optional[int] = None):
-        self.csv_path = resolver_caminho_csv(csv_path)
+                 nrows: Optional[int] = None, blind: bool = False):
+        """Com blind=True, aceita só o corpus cego e não grava métricas nos metadados."""
+        self.blind = blind
+        self.csv_path = csv_path if blind else resolver_caminho_csv(csv_path)
         self.persist_directory = resolver_caminho_db(persist_directory)
         self.nrows = nrows
         self.embeddings = OllamaEmbeddings(DEFAULT_EMBEDDING_MODEL, DEFAULT_OLLAMA_URL)
@@ -40,7 +43,12 @@ class TrendDataIngestor:
         for encoding in ("utf-8", "latin1"):
             try:
                 with open(self.csv_path, encoding=encoding, newline="") as csv_file:
-                    rows = list(csv.DictReader(csv_file))
+                    reader = csv.DictReader(csv_file)
+                    if self.blind and forbidden_columns(reader.fieldnames or []):
+                        raise RuntimeError(
+                            "O índice cego só pode ser criado a partir de data/cego/corpus_cego_5000.csv; "
+                            f"'{self.csv_path}' contém colunas de desempenho.")
+                    rows = list(reader)
                 return rows[:self.nrows] if self.nrows else rows
             except UnicodeDecodeError:
                 pass
@@ -78,11 +86,15 @@ class TrendDataIngestor:
                 continue
             metadata = {
                 "video_id": self._value(row, "IDPostagemFonte", "video_id", default=f"video_{index}"),
-                "internal_id": self._value(row, "IDPostagem"),
                 "hashtags": hashtags,
                 "upload_date": self._value(row, "dataPublicacao", "upload_date", "data", default="N/A"),
-                "play_count": self._value(row, "plays_da_ultima_coleta", "plays_mais_recente", "play_count", default="0"),
             }
+            if self.blind:
+                metadata["duration"] = self._value(row, "duracaoVideo")
+            else:
+                metadata["internal_id"] = self._value(row, "IDPostagem")
+                metadata["play_count"] = self._value(row, "plays_da_ultima_coleta", "plays_mais_recente",
+                                                     "play_count", default="0")
             documents.extend({"page_content": chunk, "metadata": metadata} for chunk in self._split(text))
         if not documents:
             raise RuntimeError("O CSV não contém registros textuais válidos para indexação.")
@@ -93,7 +105,8 @@ class TrendDataIngestor:
                 corpus_hash.update(block)
         signature = hashlib.sha256(
             f"{corpus_hash.hexdigest()}:{self.nrows}:{DEFAULT_CHUNK_SIZE}:"
-            f"{DEFAULT_CHUNK_OVERLAP}:{DEFAULT_EMBEDDING_MODEL}".encode("utf-8")
+            f"{DEFAULT_CHUNK_OVERLAP}:{DEFAULT_EMBEDDING_MODEL}"
+            f"{':cego:' + FILTER_VERSION if self.blind else ''}".encode("utf-8")
         ).hexdigest()[:16]
         index_path = os.path.join(self.persist_directory, "indice_ollama.sqlite")
         connection = sqlite3.connect(index_path)

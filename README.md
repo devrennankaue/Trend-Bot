@@ -17,7 +17,9 @@ Trend-Bot/
 │
 ├── data/                           # Armazenamento de dados e bases vetoriais
 │   ├── raw/                        # Dados brutos (ex: postagens_tiktok.csv)
-│   ├── chroma_ollama_db/            # Índice JSON local com textos e embeddings
+│   ├── corpus_pesquisa_5000.csv    # Corpus de pesquisa selecionado (com métricas)
+│   ├── cego/                       # Corpus e índice do modo cego (sem métricas; gerados localmente)
+│   ├── chroma_ollama_db/           # Índice SQLite local com textos e embeddings (modo completo)
 │   └── perguntas.txt               # Banco temático de perguntas para testes
 │
 ├── docs/                           # Documentação e relatórios do projeto
@@ -33,7 +35,10 @@ Trend-Bot/
 │   ├── config.py                   # Configurações globais, paths e prompts
 │   ├── ingestor.py                 # Pipeline de ETL, chunking e indexação vetorial
 │   ├── memory.py                   # Gestão de VRAM GPU (NVIDIA) e RAM do sistema
-│   └── retriever.py                # Busca semântica MMR no índice JSON
+│   ├── retriever.py                # Busca semântica MMR no índice SQLite
+│   ├── blind_schema.py             # Modo cego: colunas permitidas e filtro de textos
+│   ├── blind_corpus.py             # Modo cego: consultas ao corpus sem métricas
+│   └── answer_log.py               # Modo cego: registro das respostas para verificação
 │
 ├── .gitignore                      # Regras de exclusão do Git
 ├── main.py                         # Ponto de entrada da CLI interativa
@@ -78,7 +83,8 @@ Trend-Bot/
 
 4. **Prepare os dados:**
    - Coloque o arquivo de postagens em `data/raw/postagens_tiktok.csv`.
-   - Na primeira execução, o sistema criará o índice JSON em `data/chroma_ollama_db/`.
+   - Gere o corpus do modo cego: `python scripts/gerar_corpus_cego.py`.
+   - Na primeira execução, o sistema criará o índice SQLite em `data/cego/indice/` (modo cego) ou em `data/chroma_ollama_db/` (modo completo).
 
 ---
 
@@ -89,6 +95,11 @@ Execute o ponto de entrada principal:
 ```bash
 python main.py
 ```
+
+O modo cego é o padrão: o TrendBot não tem acesso a visualizações, curtidas,
+comentários, compartilhamentos nem engajamento, e responde perguntas de desempenho
+como estimativa a partir do conteúdo. Para usar as métricas do CSV, rode
+`python main.py --modo completo`. Detalhes em [`docs/modo-cego.md`](docs/modo-cego.md).
 
 **Funcionalidades no chat:**
 - Usa somente o modelo de geração `llama3`.
@@ -109,6 +120,6 @@ Os resultados serão gravados em:
 ## 🧠 Detalhes Técnicos
 
 - **Modelo de Embeddings:** `nomic-embed-text`, executado localmente pelo Ollama.
-- **Índice:** arquivo JSON local com textos, metadados e vetores; não usa ChromaDB.
+- **Índice:** arquivo SQLite local com textos, metadados e vetores; não usa ChromaDB.
 - **Estratégia de Recuperação:** `MMR` (*Maximal Marginal Relevance*) com $k=4$ e $\text{fetch\_k}=25$, evitando redundância de vídeos na mesma resposta.
 - **Gerenciamento de memória:** descarregamento de modelos pelo Ollama (`keep_alive: 0`) e coleta de lixo Python.

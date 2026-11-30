@@ -1,8 +1,19 @@
 # Roteamento de perguntas
 > Métricas do corpus selecionado e respostas com fontes
 
-Entry: `main.py:main()`
+Entry: `main.py:main()` (modo cego por padrão; `--modo completo` usa as métricas)
 Flow: `main.py:main()` → `src/bot.py:TrendBot.ask()` → `src/corpus_metrics.py:CorpusMetrics.answer()` → RAG em `src/bot.py:TrendBot._answer()`.
+
+## Modo cego (padrão)
+
+- `main.py` usa `data/cego/corpus_cego_5000.csv`, gerado por `scripts/gerar_corpus_cego.py` com a lista branca e o filtro de `src/blind_schema.py`, e o índice `data/cego/indice/`. Regras e números do filtro em `docs/modo-cego.md`.
+- `src/blind_corpus.py:BlindCorpus` substitui `CorpusMetrics`, recusa CSV com colunas de desempenho e devolve `None` com `last_estimate_request=True` para perguntas de desempenho. `src/bot.py:TrendBot._blind_answer()` responde a essas perguntas com estimativa e acrescenta `BLIND_ESTIMATE_NOTICE`.
+- Perguntas de tema usam `src/bot.py:TrendBot._analyze_topic()`: a contagem vem do corpus cego, e a LLM analisa até seis exemplos escolhidos por `BlindCorpus._order_topic_matches()`, que alterna grupos de conteúdo e criadores.
+- `src/bot.py:TrendBot._blind_problems()` rejeita respostas sem citação, com IDs fora do contexto ou com números de desempenho; há uma tentativa de correção antes de recorrer aos trechos.
+- `src/answer_log.py:AnswerLog` grava cada resposta em `evaluation/respostas_cegas/`; `scripts/exportar_verificacao.py` gera a planilha de verificação manual.
+- `src/genre_rules.py:classify_genres()` não usa métricas e serve aos dois modos; `src/genre_analysis.py:compare_engagement()` fica só no modo completo.
+
+## Modo completo
 
 - `src/corpus_metrics.py:CorpusMetrics.answer()` lê `data/corpus_pesquisa_5000.csv` para contagens e rankings; preserva `IDPostagemFonte` como ID público.
 - `src/genre_analysis.py:compare_engagement()` cria grupos textuais provisórios e compara medianas de `taxaEngajamento_mais_recente`. Regras e limites em `docs/criterios-generos-engajamento.md`.
@@ -21,4 +32,4 @@ Flow: `main.py:main()` → `src/bot.py:TrendBot.ask()` → `src/corpus_metrics.p
 - `evaluation/perguntas_referencia.csv` inclui perguntas com IDs de fonte para recuperação e perguntas calculadas sem IDs de recuperação.
 - No corpus selecionado de 2026-11-04, `classificacao_conteudo` e `hashtags_postagem` não têm valores preenchidos. Revalidar se o CSV mudar.
 
-Updated: 2026-11-17
+Updated: 2026-11-30

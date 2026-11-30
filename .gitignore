@@ -30,3 +30,8 @@ benchmark/*.csv
 resultados_benchmark.csv
 data/chroma_ollama_db/indice_ollama.sqlite
 data/chroma_ollama_db/video_facts.sqlite*
+
+# Modo cego: arquivos gerados por scripts/gerar_corpus_cego.py e pelo índice local
+data/cego/corpus_cego_5000.csv
+data/cego/auditoria_filtro.csv
+data/cego/indice/

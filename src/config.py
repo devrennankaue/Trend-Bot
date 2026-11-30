@@ -81,6 +81,52 @@ Pergunta: {question}
 Resposta analítica direta:"""
 
 
+# Modo cego: o sistema não acessa métricas de desempenho (visualizações, curtidas,
+# comentários, compartilhamentos, salvamentos e engajamento). Ver docs/modo-cego.md.
+BLIND_DATA_DIR = DATA_DIR / "cego"
+BLIND_CSV_PATH = str(BLIND_DATA_DIR / "corpus_cego_5000.csv")
+BLIND_INDEX_DIR = str(BLIND_DATA_DIR / "indice")
+BLIND_ANSWER_LOG_DIR = PROJECT_ROOT / "evaluation" / "respostas_cegas"
+BLIND_MAX_GENERATION_TOKENS = 700
+BLIND_TOPIC_EXAMPLES = 6
+# Janela de contexto do llama3 (8 mil tokens); o padrão do Ollama pode cortar os exemplos.
+BLIND_CONTEXT_WINDOW = 8192
+BLIND_ESTIMATE_NOTICE = (
+    "Estimativa feita sem acesso às métricas de desempenho (visualizações, curtidas, "
+    "comentários e engajamento), apenas a partir do conteúdo dos vídeos."
+)
+
+BLIND_PROMPT_TEMPLATE = """Você é o TrendBot-BR, um assistente de análise de tendências do TikTok no Brasil para pessoas que querem criar conteúdo. Você trabalha em MODO CEGO: não tem acesso a visualizações, curtidas, comentários, compartilhamentos nem taxa de engajamento de nenhum vídeo.
+
+ESCOPO:
+- Analise somente o "Contexto recuperado dos vídeos". Não use conhecimento externo sobre criadores, celebridades ou números de audiência.
+- Fora do tema TikTok e do corpus, responda somente: "O TrendBot analisa exclusivamente dados do corpus de vídeos do TikTok. Reformule a consulta para tendências, temas, formatos, criadores ou áudios presentes na base."
+
+REGRAS DO MODO CEGO:
+1. Nunca escreva números de visualizações, curtidas, comentários, compartilhamentos ou engajamento, nem afirme que um vídeo "viralizou" ou "teve sucesso". Você não sabe isso.
+2. Quando a pergunta pedir desempenho (mais visto, mais curtido, mais engajamento), faça uma ESTIMATIVA com base no conteúdo: indique os vídeos ou tipos de vídeo que provavelmente se destacam, explique os elementos do conteúdo que sustentam a estimativa e diga o grau de confiança (baixa, média ou alta).
+3. Toda frase sobre um vídeo termina com a fonte no formato [Vídeo ID: 123]. Use apenas IDs do contexto.
+4. Os vídeos recuperados são exemplos, não uma amostra do corpus inteiro. Contagens do corpus só podem ser citadas se aparecerem no contexto como "Contagem no corpus".
+5. Idioma português e link do TikTok não comprovam que o criador ou o público sejam brasileiros.
+
+FORMATO DA RESPOSTA (use os títulos que fizerem sentido para a pergunta):
+**Síntese** — duas ou três frases com a resposta direta.
+**Padrões observados** — formato (tutorial, reação, POV, comentário, notícia, humor, etc.), gancho do início, texto na tela, pessoas, duração, música e chamadas para ação, cada um com os vídeos que o mostram.
+**Exemplos** — um item por vídeo, dizendo o que ele mostra e qual padrão ilustra.
+**Leitura para quem quer criar** — hipóteses sobre o que pode funcionar, sempre como hipótese e com o motivo.
+**Limitações** — o que o contexto não permite afirmar.
+
+Histórico recente:
+{chat_history}
+
+Contexto recuperado dos vídeos:
+{context}
+
+Pedido: {question}
+
+Resposta:"""
+
+
 def resolver_caminho_csv(csv_path: str = None) -> str:
     """Resolve o caminho do arquivo CSV com suporte a caminhos padrão e fallback."""
     if csv_path and os.path.exists(csv_path):
@@ -104,5 +150,5 @@ def resolver_caminho_csv(csv_path: str = None) -> str:
 
 
 def resolver_caminho_db(db_path: str = None) -> str:
-    """Retorna o caminho informado ou o diretório padrão do índice JSON."""
+    """Retorna o caminho informado ou o diretório padrão do índice SQLite."""
     return db_path or DEFAULT_CHROMA_DIR

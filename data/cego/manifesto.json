@@ -1,0 +1,39 @@
+{
+  "gerado_em": "2026-11-30T15:56:55+00:00",
+  "versao_filtro": "1",
+  "origem": "corpus_pesquisa_5000.csv",
+  "sha256_origem": "085e7ab2833dce725b4932f893fb7e23230bc762df139fe915d1a0d4461fa582",
+  "sha256_corpus_cego": "7b3483e98ef489f56d08f03bf0300492be531f8bc81f4f70e87a8627da398f15",
+  "videos": 5000,
+  "colunas": [
+    "IDPostagemFonte",
+    "URL",
+    "dataPublicacao",
+    "duracaoVideo",
+    "postagem",
+    "transcricaoVideo",
+    "descricaoVideo",
+    "resumo",
+    "analiseVideo",
+    "assuntos_llm",
+    "nomeMusica",
+    "autorMusica",
+    "originalMusica",
+    "IDUsuarioFK",
+    "usuario_nome",
+    "usuario_apelido",
+    "nomeIdioma"
+  ],
+  "criadores": "pseudônimos",
+  "aproveitamento_de_frases": true,
+  "auditoria": {
+    "analiseVideo:sinalizada": 65,
+    "assuntos_llm:removida": 363,
+    "descricaoVideo:aproveitada": 3792,
+    "descricaoVideo:removida": 7988,
+    "postagem:sinalizada": 309,
+    "resumo:aproveitada": 466,
+    "resumo:removida": 2335,
+    "transcricaoVideo:sinalizada": 80
+  }
+}

@@ -17,6 +17,12 @@ class TestGenreAnalysis(unittest.TestCase):
         self.assertIn("Games", genres)
         self.assertNotIn("Esportes", genres)
 
+    def test_regras_de_genero_nao_dependem_de_metricas(self):
+        from src import genre_rules
+
+        self.assertIs(genre_rules.classify_genres, classify_genres)
+        self.assertEqual(genre_rules.classify_genres({"resumo": "Receita de bolo."}), ["Culinária"])
+
     def test_grupo_pequeno_fica_fora_do_ranking(self):
         rows = ([{"IDPostagemFonte": str(index), "resumo": "Piada de humor.",
                   "taxaEngajamento_mais_recente": "50"} for index in range(39)] +
