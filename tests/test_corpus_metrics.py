@@ -186,8 +186,41 @@ class TestCorpusMetrics(unittest.TestCase):
         self.assertIn("eclipse: 2 vídeo(s)", answer)
         self.assertIn("[Vídeo ID:", answer)
 
+    def test_ranking_de_criadores_conta_postagens_distintas_do_tema(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False,
+                                         encoding="utf-8", newline="") as fixture:
+            path = fixture.name
+            writer = csv.DictWriter(fixture, fieldnames=["IDPostagemFonte", "IDUsuarioFK",
+                                                       "usuario_nome", "postagem", "resumo"])
+            writer.writeheader()
+            writer.writerows([
+                {"IDPostagemFonte": "111", "IDUsuarioFK": "1", "usuario_nome": "canal_a",
+                 "postagem": "Notícias de futebol"},
+                {"IDPostagemFonte": "111", "IDUsuarioFK": "1", "usuario_nome": "canal_a",
+                 "postagem": "Notícias de futebol"},
+                {"IDPostagemFonte": "222", "IDUsuarioFK": "1", "usuario_nome": "canal_a",
+                 "resumo": "Discussão de futebol"},
+                {"IDPostagemFonte": "333", "IDUsuarioFK": "2", "usuario_nome": "canal_b",
+                 "postagem": "Lance de futebol"},
+                {"IDPostagemFonte": "444", "IDUsuarioFK": "2", "usuario_nome": "canal_b",
+                 "postagem": "Receita de bolo"},
+            ])
+        try:
+            metrics = CorpusMetrics(path)
+            for question in ("Quais criadores falam sobre futebol com mais frequência?",
+                             "Quais perfis publicam mais vídeos sobre futebol?"):
+                with self.subTest(question=question):
+                    answer = metrics.answer(question)
+                    self.assertIn("3 vídeos mencionam 'futebol'", answer)
+                    self.assertLess(answer.index("@canal_a: 2"), answer.index("@canal_b: 1"))
+                    self.assertIn("[Vídeo ID: 111]", answer)
+                    self.assertIn("[Vídeo ID: 222]", answer)
+                    self.assertNotIn("[Vídeo ID: 444]", answer)
+        finally:
+            os.unlink(path)
+
     @patch("src.corpus_metrics.load_names", return_value={})
-    def test_pergunta_sobre_pessoas_nao_faz_extracao_durante_chat(self, mock_load):
+    def test_pergunta_sobre_pessoas_usa_descricao_sem_cache(self, mock_load):
         with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False,
                                          encoding="utf-8", newline="") as fixture:
             path = fixture.name
@@ -199,8 +232,9 @@ class TestCorpusMetrics(unittest.TestCase):
             answer = CorpusMetrics(path).answer("Quem costuma aparecer nos vídeos sobre futebol?")
         finally:
             os.unlink(path)
-        self.assertIn("faltam 1", answer)
-        self.assertIn("Ainda não há cobertura suficiente", answer)
+        self.assertIn("Neymar: 1 vídeo(s)", answer)
+        self.assertIn("[Vídeo ID: 111]", answer)
+        self.assertIn("1 das 1 descrições visuais", answer)
         mock_load.assert_called_once()
 
     @patch("src.corpus_metrics.load_names", return_value={"111": ["Neymar"], "222": ["Neymar"]})

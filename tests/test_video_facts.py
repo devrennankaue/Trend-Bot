@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from src.video_facts import extract_names, load_names, save_names
+from src.video_facts import extract_names, load_names, save_names, visible_names
 
 
 class _Response:
@@ -23,6 +23,15 @@ class _Response:
 
 
 class TestVideoFacts(unittest.TestCase):
+    def test_identifica_pessoas_mostradas_sem_inferir_nomes_citados(self):
+        description = ("O vídeo apresenta Tadeu Schmidt falando para a câmera. "
+                       "O texto cita Milena e o Big Brother Brasil. "
+                       "Depois, mostra Ana Paula e Juliano sentados no sofá.")
+        self.assertEqual(visible_names(description), ["Tadeu Schmidt", "Ana Paula", "Juliano"])
+
+    def test_nao_trata_programa_como_pessoa(self):
+        self.assertEqual(visible_names("O vídeo apresenta um participante do Big Brother Brasil."), [])
+
     def test_cache_invalida_descricao_alterada(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "facts.sqlite")

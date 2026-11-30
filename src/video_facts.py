@@ -13,6 +13,37 @@ from .config import DEFAULT_MODEL, DEFAULT_OLLAMA_URL
 
 DEFAULT_FACTS_PATH = Path(__file__).resolve().parent.parent / "data" / "chroma_ollama_db" / "video_facts.sqlite"
 
+_PERSON_NAME = (r"[A-ZÀ-ÖØ-Ý][a-zà-öø-ÿ]+"
+                r"(?:\s+[A-ZÀ-ÖØ-Ý][a-zà-öø-ÿ]+){0,2}")
+_VISIBLE_PERSON = re.compile(
+    r"\b(?i:mostra|apresenta|exibe|foca em|começa com|abre com|inicia mostrando)\s+"
+    r"(?:(?i:o|a|um|uma)\s+)?"
+    r"(?:(?i:famoso|famosa|artista|participante|ex-participante|apresentador|"
+    r"apresentadora|cantor|cantora|ator|atriz|influenciador|influenciadora|dj)\s+)*"
+    rf"(?P<first>{_PERSON_NAME})(?:\s+e\s+(?P<second>{_PERSON_NAME}))?"
+)
+_NAMED_SUBJECT = re.compile(
+    rf"\b(?P<name>{_PERSON_NAME})\s+"
+    r"(?i:aparece|surge|entra|caminha|corre|dança|canta|fala|conversa|sorri|chora)\b"
+)
+_NON_PERSON = {"big brother brasil", "brasil", "tiktok", "bbb", "globo",
+               "ele", "ela", "enquanto", "o vídeo", "a câmera"}
+
+
+def visible_names(description):
+    """Encontra nomes ligados explicitamente a uma pessoa mostrada na descrição."""
+    names = []
+    for match in _VISIBLE_PERSON.finditer(description):
+        for group in ("first", "second"):
+            name = match.group(group)
+            if name and name.casefold() not in _NON_PERSON and name not in names:
+                names.append(name)
+    for match in _NAMED_SUBJECT.finditer(description):
+        name = match.group("name")
+        if name.casefold() not in _NON_PERSON and name not in names:
+            names.append(name)
+    return names
+
 
 def description_hash(description):
     return hashlib.sha256(description.encode("utf-8")).hexdigest()

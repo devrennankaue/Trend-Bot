@@ -6,7 +6,7 @@ from collections import Counter
 from typing import Optional
 
 from .genre_analysis import compare_engagement
-from .video_facts import load_names
+from .video_facts import load_names, visible_names
 
 
 class CorpusMetrics:
@@ -189,6 +189,65 @@ class CorpusMetrics:
                 "\nA busca cobre postagens e descrições dos vídeos; não resume opiniões dos comentários.")
 
     @staticmethod
+    def _creator_topic(normalized):
+        if not re.search(r"\b(criador(?:es)?|perfis?|contas?|usuarios?|autores?)\b", normalized):
+            return None
+        verb = re.search(r"\b(falam?|postam?|publicam?|produzem?|fazem?|abordam?|tratam?)\b", normalized)
+        if not verb:
+            return None
+        match = re.search(r"\b(?:sobre|a respeito de|de)\s+(.+)$", normalized[verb.end():])
+        if not match:
+            return None
+        topic = match.group(1).strip(" ?!.")
+        topic = re.sub(r"\s+(?:com\s+(?:mais|maior)\s+frequencia|mais\s+frequentemente|mais\s+vezes)\b.*$",
+                       "", topic)
+        topic = re.sub(r"\s+(?:no|na)\s+(?:tiktok|corpus|dataset|csv)\b.*$", "", topic)
+        return topic if 3 <= len(topic) <= 50 and len(topic.split()) <= 6 else None
+
+    def _creator_topic_answer(self, topic):
+        fields = ("postagem", "resumo", "descricaoVideo", "transcricaoVideo")
+        topic_pattern = re.compile(r"(?<!\w)" + re.escape(topic) + r"(?!\w)")
+        creators = {}
+        matching_ids = set()
+        with open(self.csv_path, encoding="utf-8-sig", newline="") as csv_file:
+            for row in csv.DictReader(csv_file):
+                video_id = self._value(row, "IDPostagemFonte")
+                if not video_id or video_id in matching_ids:
+                    continue
+                if not any(topic_pattern.search(self._normalize(self._value(row, field)))
+                           for field in fields):
+                    continue
+                matching_ids.add(video_id)
+                creator_id = self._value(row, "IDUsuarioFK")
+                handle = self._value(row, "usuario_nome")
+                display = handle or self._value(row, "usuario_apelido")
+                if not creator_id and not display:
+                    continue
+                key = creator_id or self._normalize(display)
+                name = f"@{handle.lstrip('@')}" if handle else (display or f"Criador ID {creator_id}")
+                creator = creators.setdefault(key, {"name": name,
+                                                "ids": []})
+                creator["ids"].append(video_id)
+
+        self.last_match_count = len(matching_ids)
+        if not matching_ids:
+            return f"Não encontrei vídeos que mencionem '{topic}' no corpus selecionado."
+        if not creators:
+            return (f"Encontrei {len(matching_ids)} vídeos que mencionam '{topic}', "
+                    "mas nenhum tem criador identificado no CSV.")
+        leaders = sorted(creators.values(), key=lambda creator: (-len(creator["ids"]),
+                                                              creator["name"].casefold()))[:5]
+        lines = []
+        for creator in leaders:
+            examples = ", ".join(f"[Vídeo ID: {video_id}]" for video_id in creator["ids"][:2])
+            lines.append(f"- {creator['name']}: {len(creator['ids'])} vídeo(s). Exemplo: {examples}.")
+        attributed = sum(len(creator["ids"]) for creator in creators.values())
+        return (f"No corpus selecionado, {len(matching_ids)} vídeos mencionam '{topic}'. "
+                f"Criadores com mais vídeos nesse recorte:\n" + "\n".join(lines) +
+                f"\nA contagem usa {attributed} vídeos com criador identificado, um por postagem. "
+                "Uma menção ao tema não significa que ele seja o assunto principal do vídeo.")
+
+    @staticmethod
     def _associated_topic(normalized):
         if not (re.search(r"\b(?:que|quais)\s+(?:assuntos|temas|topicos|categorias)\b", normalized)
                 and re.search(r"\b(?:junto|associ\w*|relacion\w*|acompanh\w*|combin\w*)\b", normalized)):
@@ -276,34 +335,31 @@ class CorpusMetrics:
                     "com a qual identificar quem aparece.")
 
         saved = load_names(described)
-        if len(saved) < len(described):
-            return (f"Encontrei {len(matches)} vídeos que mencionam '{topic}', com "
-                    f"{len(described)} descrições visuais. A identificação de pessoas foi preparada "
-                    f"para {len(saved)} dessas descrições; faltam {len(described) - len(saved)}. "
-                    "Ainda não há cobertura suficiente para responder quem costuma aparecer.")
+        names_by_video = {video_id: saved[video_id] if video_id in saved else visible_names(description)
+                          for video_id, description in described}
 
         sources = {}
-        for video_id, names in saved.items():
+        for video_id, names in names_by_video.items():
             for name in names:
                 key = self._normalize(name.strip())
                 sources.setdefault(key, {"name": name.strip(), "ids": set()})["ids"].add(video_id)
         counts = Counter({key: len(value["ids"]) for key, value in sources.items()})
 
         if not counts:
-            return (f"Analisei as descrições visuais de {len(described)} dos {len(matches)} vídeos "
-                    f"que mencionam '{topic}', mas não encontrei nomes de pessoas identificadas nelas.")
-        leaders = counts.most_common(5)
+            return (f"Nos {len(matches)} vídeos que mencionam '{topic}', as descrições visuais "
+                    "não identificam com clareza quem aparece pelo nome.")
+        leaders = counts.most_common(3)
         lines = []
         for key, count in leaders:
             ids = sorted(sources[key]["ids"])
-            examples = ", ".join(f"[Vídeo ID: {video_id}]" for video_id in ids[:3])
-            lines.append(f"- {sources[key]['name']}: {count} vídeo(s). Fontes: {examples}.")
-        conclusion = ("Nenhum nome se repete nos vídeos analisados. " if leaders[0][1] == 1 else "")
-        return (f"{conclusion}Nomes identificados nas descrições visuais de {len(described)} "
-                f"dos {len(matches)} vídeos que mencionam '{topic}' no corpus selecionado:\n"
-                + "\n".join(lines) +
-                "\nA contagem é por vídeo, não por repetição do nome no texto. "
-                "Ela depende da qualidade das descrições e não confirma identidade por imagem.")
+            examples = ", ".join(f"[Vídeo ID: {video_id}]" for video_id in ids[:2])
+            lines.append(f"- {sources[key]['name']}: {count} vídeo(s), por exemplo {examples}.")
+        identified = sum(bool(names) for names in names_by_video.values())
+        return (f"Entre os {len(matches)} vídeos que mencionam '{topic}', estes nomes foram "
+                f"identificados nas descrições visuais:\n" + "\n".join(lines) +
+                f"\nA identificação direta encontrou nomes em {identified} das {len(described)} "
+                "descrições visuais. As contagens são por vídeo e não representam todos os "
+                "vídeos em que cada pessoa aparece.")
 
     def _genre_engagement_answer(self):
         with open(self.csv_path, encoding="utf-8-sig", newline="") as csv_file:
@@ -341,6 +397,9 @@ class CorpusMetrics:
         self.last_match_count = None
         self.last_topic_report = None
         normalized = self._normalize(question)
+        creator_topic = self._creator_topic(normalized)
+        if creator_topic:
+            return self._creator_topic_answer(creator_topic)
         associated_topic = self._associated_topic(normalized)
         if associated_topic:
             return self._associated_topic_answer(associated_topic)
