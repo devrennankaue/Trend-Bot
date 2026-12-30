@@ -25,7 +25,11 @@ from src.answer_log import AnswerLog
 from src.blind_corpus import BlindCorpus
 from src.corpus_metrics import CorpusMetrics
 from src.config import (BLIND_ANSWER_LOG_DIR, BLIND_CSV_PATH, BLIND_DATA_DIR, BLIND_INDEX_DIR,
-                        DEFAULT_MODEL, DEFAULT_RETRIEVAL_K)
+                        BLIND_REQUEST_TIMEOUT, DEFAULT_MODEL, DEFAULT_RETRIEVAL_K, FALLBACK_MODELS,
+                        OLLAMA_THREADS)
+from src.leak_guard import LeakGuard
+from src.memory import escolher_modelo
+from src.video_facts import DEFAULT_FACTS_PATH
 
 
 def main():
@@ -47,9 +51,17 @@ def main():
             print(f"Corpus cego não encontrado em '{csv_path}'.")
             print("Execute: python scripts/gerar_corpus_cego.py")
             sys.exit(1)
+        answer_log = AnswerLog(BLIND_ANSWER_LOG_DIR, corpus_manifest=BLIND_DATA_DIR / "manifesto.json",
+                               project_root=DIRETORIO_RAIZ)
+        # Daqui em diante, abrir o dataset original ou acessar a internet dá erro. O cache de
+        # nomes guarda só nomes de pessoas tirados das descrições, sem métricas.
+        LeakGuard(DIRETORIO_RAIZ, [csv_path, db_dir, answer_log.path, answer_log.directory / "manifesto.csv",
+                                   DEFAULT_FACTS_PATH]).install()
         print("[Modo cego] O TrendBot não tem acesso a visualizações, curtidas, comentários, "
               "compartilhamentos nem engajamento.")
+        print("[Modo cego] Trava ligada: o programa não consegue abrir o dataset original nem a internet.")
     else:
+        answer_log = None
         csv_path = str(DIRETORIO_RAIZ / "data" / "corpus_pesquisa_5000.csv")
         db_dir = resolver_caminho_db()
 
@@ -78,16 +90,27 @@ def main():
         print("   - Abra o aplicativo 'Ollama' pelo Menu Iniciar, OU")
         print("   - Em um terminal, execute: ollama serve\n")
 
-    # 4. Inicia o bot com o único modelo configurado
-    answer_log = None
+    # 4. Escolhe o modelo: o leve configurado ou, se não estiver baixado, outro instalado.
+    model, warning = escolher_modelo(DEFAULT_MODEL, FALLBACK_MODELS)
+    if warning:
+        print(f"⚠️  {warning}")
+    print(f"[Modelo] {model} | até {BLIND_REQUEST_TIMEOUT} s por resposta | {OLLAMA_THREADS} threads de CPU "
+          "(mude com TRENDBOT_MODELO, TRENDBOT_TIMEOUT e TRENDBOT_THREADS)")
     if blind:
-        answer_log = AnswerLog(BLIND_ANSWER_LOG_DIR, model=DEFAULT_MODEL,
-                               corpus_manifest=BLIND_DATA_DIR / "manifesto.json",
-                               project_root=DIRETORIO_RAIZ)
+        answer_log.context["modelo"] = model
         bot = TrendBot(retriever=retriever, metrics=BlindCorpus(csv_path), mode="cego",
-                       answer_log=answer_log)
+                       answer_log=answer_log, model=model)
     else:
-        bot = TrendBot(retriever=retriever, metrics=CorpusMetrics(csv_path))
+        bot = TrendBot(retriever=retriever, metrics=CorpusMetrics(csv_path), model=model)
+
+    # 5. Carrega o modelo antes da primeira pergunta, para ela não pagar esse tempo.
+    print(f"[Modelo] Carregando {model} na memória (pode levar até 3 minutos)...", flush=True)
+    bot.on_progress = lambda message: print(f"  {message}...", flush=True)
+    seconds = bot.warm_up()
+    if seconds >= 0:
+        print(f"[Modelo] Pronto em {seconds:.0f} s.")
+    else:
+        print("[Modelo] Não consegui carregar o modelo agora; a primeira resposta pode demorar mais.")
 
     # 6. Loop do Chat Interativo
     print("="*65)
@@ -102,7 +125,7 @@ def main():
         _chat(bot)
     finally:
         if answer_log is not None and answer_log.close():
-            print(f"Sessão fechada. Para conferir: python scripts/exportar_verificacao.py")
+            print("Sessão fechada. Para comparar com o dataset original: python scripts/ver_gabarito.py")
 
 
 def _chat(bot):

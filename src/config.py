@@ -8,8 +8,11 @@ RAW_DATA_DIR = DATA_DIR / "raw"
 DEFAULT_CHROMA_DIR = str(DATA_DIR / "chroma_ollama_db")
 DEFAULT_CSV_PATH = str(RAW_DATA_DIR / "postagens_tiktok.csv")
 
-# Único modelo de geração disponibilizado pela aplicação.
-DEFAULT_MODEL = "llama3"
+# Modelo de geração. Em notebook só com CPU, um modelo pequeno responde em segundos;
+# o llama3 (8B) leva minutos. Troque com TRENDBOT_MODELO (ex.: llama3.2:3b, llama3).
+DEFAULT_MODEL = os.getenv("TRENDBOT_MODELO", "qwen2.5:1.5b")
+# Modelos tentados, nesta ordem, se o escolhido não estiver instalado no Ollama.
+FALLBACK_MODELS = ("qwen2.5:1.5b", "llama3.2:3b", "qwen2.5:3b", "llama3.2:1b", "llama3")
 
 # Configurações de Embeddings e Retrieval
 # Os embeddings são gerados localmente pelo Ollama para evitar a dependência do
@@ -30,7 +33,7 @@ INSUFFICIENT_EVIDENCE_MESSAGE = (
 # Configurações do LLM
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_TEMPERATURE = 0.2
-DEFAULT_KEEP_ALIVE = "1m"
+DEFAULT_KEEP_ALIVE = "30m"
 DEFAULT_MAX_GENERATION_TOKENS = 256
 
 # Prompt do Sistema para RAG Especializado em TikTok Brasil
@@ -87,39 +90,45 @@ BLIND_DATA_DIR = DATA_DIR / "cego"
 BLIND_CSV_PATH = str(BLIND_DATA_DIR / "corpus_cego_5000.csv")
 BLIND_INDEX_DIR = str(BLIND_DATA_DIR / "indice")
 BLIND_ANSWER_LOG_DIR = PROJECT_ROOT / "evaluation" / "respostas_cegas"
-BLIND_MAX_GENERATION_TOKENS = 700
-BLIND_TOPIC_EXAMPLES = 6
-# Janela de contexto do llama3 (8 mil tokens); o padrão do Ollama pode cortar os exemplos.
-BLIND_CONTEXT_WINDOW = 8192
+# Em CPU, cada exemplo e cada token gerado pesam no tempo de resposta.
+BLIND_MAX_GENERATION_TOKENS = int(os.getenv("TRENDBOT_TOKENS", "300"))
+BLIND_TOPIC_EXAMPLES = int(os.getenv("TRENDBOT_EXEMPLOS", "3"))
+# Tempo total que o modelo tem para responder a uma pergunta, em segundos (somando a
+# tentativa de correção). Passou disso, a geração é cancelada no Ollama e a resposta é
+# montada só com contagens e exemplos do corpus. TRENDBOT_TIMEOUT muda o valor.
+BLIND_REQUEST_TIMEOUT = int(os.getenv("TRENDBOT_TIMEOUT", "90"))
+# Janela de contexto máxima; o valor usado em cada chamada é o mínimo que cabe o prompt,
+# porque janela grande gasta memória e deixa o notebook lento.
+BLIND_CONTEXT_WINDOW = int(os.getenv("TRENDBOT_CONTEXTO", "8192"))
+# Threads de CPU que o Ollama pode usar. Metade dos núcleos deixa a máquina utilizável.
+OLLAMA_THREADS = int(os.getenv("TRENDBOT_THREADS", str(max(1, (os.cpu_count() or 2) // 2))))
+# Vídeos do tema que o modelo lê para montar um ranking ("10 vídeos mais vistos"), em
+# grupos de 8 por chamada. Mais vídeos deixam a lista melhor e mais lenta.
+BLIND_RANKING_CANDIDATES = int(os.getenv("TRENDBOT_RANKING", "40"))
+# Prazo de um ranking, em segundos: são várias chamadas curtas ao modelo.
+BLIND_RANKING_TIMEOUT = int(os.getenv("TRENDBOT_RANKING_TIMEOUT", "240"))
 BLIND_ESTIMATE_NOTICE = (
     "Estimativa feita sem acesso às métricas de desempenho (visualizações, curtidas, "
     "comentários e engajamento), apenas a partir do conteúdo dos vídeos."
 )
 
-BLIND_PROMPT_TEMPLATE = """Você é o TrendBot-BR, um assistente de análise de tendências do TikTok no Brasil para pessoas que querem criar conteúdo. Você trabalha em MODO CEGO: não tem acesso a visualizações, curtidas, comentários, compartilhamentos nem taxa de engajamento de nenhum vídeo.
+BLIND_PROMPT_TEMPLATE = """Você é o TrendBot-BR e conversa com quem cria conteúdo para o TikTok no Brasil. MODO CEGO: você não sabe visualizações, curtidas, comentários nem engajamento de nenhum vídeo.
 
-ESCOPO:
-- Analise somente o "Contexto recuperado dos vídeos". Não use conhecimento externo sobre criadores, celebridades ou números de audiência.
-- Fora do tema TikTok e do corpus, responda somente: "O TrendBot analisa exclusivamente dados do corpus de vídeos do TikTok. Reformule a consulta para tendências, temas, formatos, criadores ou áudios presentes na base."
+Regras:
+- Use só os vídeos do contexto, sem conhecimento externo. Fora do tema TikTok, responda: "O TrendBot analisa exclusivamente dados do corpus de vídeos do TikTok."
+- Nunca escreva números de visualizações, curtidas ou engajamento nem diga que um vídeo viralizou. Se pedirem desempenho, faça uma estimativa pelo conteúdo e diga a confiança (baixa, média ou alta).
+- Cite a "Contagem no corpus" quando ela aparecer. Não invente outras contagens.
+- Cada exemplo termina com a fonte no formato [Vídeo ID: 123].
 
-REGRAS DO MODO CEGO:
-1. Nunca escreva números de visualizações, curtidas, comentários, compartilhamentos ou engajamento, nem afirme que um vídeo "viralizou" ou "teve sucesso". Você não sabe isso.
-2. Quando a pergunta pedir desempenho (mais visto, mais curtido, mais engajamento), faça uma ESTIMATIVA com base no conteúdo: indique os vídeos ou tipos de vídeo que provavelmente se destacam, explique os elementos do conteúdo que sustentam a estimativa e diga o grau de confiança (baixa, média ou alta).
-3. Toda frase sobre um vídeo termina com a fonte no formato [Vídeo ID: 123]. Use apenas IDs do contexto.
-4. Os vídeos recuperados são exemplos, não uma amostra do corpus inteiro. Contagens do corpus só podem ser citadas se aparecerem no contexto como "Contagem no corpus".
-5. Idioma português e link do TikTok não comprovam que o criador ou o público sejam brasileiros.
+Formato (até 150 palavras, sem títulos):
+1. Uma ou duas frases com a resposta direta.
+2. Dois ou três exemplos, um por linha começando com "-": o que o vídeo mostra, o tom e o formato, terminando com [Vídeo ID: ...].
+3. Uma dica prática começando com "Se for gravar,".
 
-FORMATO DA RESPOSTA (use os títulos que fizerem sentido para a pergunta):
-**Síntese** — duas ou três frases com a resposta direta.
-**Padrões observados** — formato (tutorial, reação, POV, comentário, notícia, humor, etc.), gancho do início, texto na tela, pessoas, duração, música e chamadas para ação, cada um com os vídeos que o mostram.
-**Exemplos** — um item por vídeo, dizendo o que ele mostra e qual padrão ilustra.
-**Leitura para quem quer criar** — hipóteses sobre o que pode funcionar, sempre como hipótese e com o motivo.
-**Limitações** — o que o contexto não permite afirmar.
-
-Histórico recente:
+Conversa anterior:
 {chat_history}
 
-Contexto recuperado dos vídeos:
+Contexto:
 {context}
 
 Pedido: {question}

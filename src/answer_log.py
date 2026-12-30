@@ -52,13 +52,20 @@ class AnswerLog:
         self.context = {"modelo": model, "sha256_corpus_cego": corpus_hash,
                         "commit": _git_commit(project_root) if project_root else ""}
 
-    def record(self, question: str, answer: str, route: str, estimate: bool, mode: str):
+    def record(self, question: str, answer: str, route: str, estimate: bool, mode: str,
+               details: Optional[dict] = None, ranking: Optional[dict] = None):
         self.count += 1
         entry = {"sessao": self.session, "n": self.count,
                  "horario": datetime.now().isoformat(timespec="seconds"),
                  "modo": mode, "rota": route, "tipo": answer_type(route, estimate),
                  "pergunta": question, "resposta": answer,
                  "ids_citados": list(dict.fromkeys(CITATION.findall(answer))), **self.context}
+        if ranking:
+            # Vídeos do tema, lidos e escolhidos: scripts/ver_gabarito.py compara com as views reais.
+            entry["ranking"] = ranking
+        if details:
+            # Rota, tempos e, quando houver, o rascunho rejeitado e o motivo.
+            entry["diagnostico"] = {key: value for key, value in details.items() if key != "route"}
         with open(self.path, "a", encoding="utf-8") as log_file:
             log_file.write(json.dumps(entry, ensure_ascii=False) + "\n")
 

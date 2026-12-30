@@ -155,6 +155,21 @@ class TestCorpusCego(unittest.TestCase):
         self.assertNotIn("mais vistos", answer)
         self.assertEqual(corpus.last_topic_report["selection"], BlindCorpus.EXAMPLE_SELECTION)
 
+    def test_tema_composto_busca_cada_parte(self):
+        corpus = BlindCorpus(self.blind_csv)
+
+        answer = corpus.answer("Quais criadores falam sobre bolo e pudim com mais frequência?")
+
+        self.assertIn("2 vídeos mencionam 'bolo' ou 'pudim'", answer)
+        self.assertEqual(corpus.last_match_count, 2)
+
+    def test_tema_sem_mencao_vai_para_a_busca_semantica(self):
+        corpus = BlindCorpus(self.blind_csv)
+
+        self.assertIsNone(corpus.answer("O que estão falando sobre astronomia no TikTok?"))
+        self.assertFalse(corpus.last_estimate_request)
+        self.assertIsNone(corpus.last_topic_report)
+
     def test_ingestor_cego_nao_grava_metricas_e_recusa_o_original(self):
         class _Embeddings:
             def embed_documents(self, texts):
@@ -199,7 +214,7 @@ class TestBotCego(unittest.TestCase):
             "Confiança baixa [Vídeo ID: 101].")
         bot = TrendBot(_Retriever(self.documents), metrics=self.corpus, mode="cego")
 
-        answer = bot.ask("Qual vídeo de receita tem mais visualizações?")
+        answer = bot.ask("O que faz um vídeo de receita ter mais visualizações?")
 
         self.assertTrue(answer.startswith(BLIND_ESTIMATE_NOTICE))
         prompt = self._prompts(mock_urlopen)[0]
@@ -210,11 +225,95 @@ class TestBotCego(unittest.TestCase):
             self.assertNotIn(value, prompt)
 
     @patch("src.bot.urllib.request.urlopen")
+    def test_pergunta_com_tema_e_aspecto_usa_videos_do_tema(self, mock_urlopen):
+        mock_urlopen.return_value = _Response(
+            "**Síntese** O humor vem da surpresa no preparo (Vídeo ID 101).")
+        bot = TrendBot(_Retriever([{"page_content": "gato", "metadata": {"video_id": "999"}}]),
+                       metrics=self.corpus, mode="cego")
+
+        answer = bot.ask("Que tipo de humor aparece nos vídeos sobre receita?")
+
+        prompt = self._prompts(mock_urlopen)[0]
+        self.assertIn("Contagem no corpus: 2 vídeos mencionam 'receita'", prompt)
+        self.assertIn("Vídeo ID: 101", prompt)
+        self.assertNotIn("999", prompt)
+        self.assertIn("[Vídeo ID: 101]", answer)
+        self.assertIn("(Base: 2 vídeos mencionam 'receita'", answer)
+        self.assertTrue(answer.startswith("**Síntese** O humor"))
+        self.assertIn("O humor vem da surpresa", answer)
+
+    def test_validador_aceita_frase_negativa_e_tira_ids_desconhecidos(self):
+        valid = {"101"}
+        self.assertEqual(TrendBot._blind_problems(
+            "Não dá para saber se o vídeo viralizou [Vídeo ID: 101].", valid), [])
+        self.assertTrue(TrendBot._blind_problems("O vídeo viralizou [Vídeo ID: 101].", valid))
+        self.assertEqual(TrendBot._drop_unknown_citations(
+            "Bolo [Vídeo ID: 101] [Vídeo ID: 555].", valid), "Bolo [Vídeo ID: 101].")
+
+    def test_recorte_lexical_usa_o_termo_mais_raro_e_compara_dois_lados(self):
+        scope = self.corpus.lexical_scope("Que tipo de humor aparece nos vídeos de pudim?")
+        self.assertEqual(scope["anchor"], "pudim")
+        self.assertEqual([card["id"] for card in scope["cards"]], ["102"])
+
+        comparison = self.corpus.lexical_scope("Qual a diferença entre os vídeos de bolo e pudim?")
+        self.assertEqual(comparison["comparison"], ["bolo", "pudim"])
+        self.assertEqual({card["lado"] for card in comparison["cards"]}, {"bolo", "pudim"})
+
+    def test_hashtags_que_aparecem_junto(self):
+        answer = self.corpus.answer("Que hashtags aparecem junto com #receita?")
+        self.assertIn("2 vídeos usam #receita na legenda", answer)
+
+    @patch("src.bot.urllib.request.urlopen")
+    def test_conversa_continua_com_novo_tema_mais_exemplos_e_referencia(self, mock_urlopen):
+        mock_urlopen.side_effect = lambda request, timeout: _Response(
+            "Resposta [Vídeo ID: " +
+            __import__("re").findall(r"Vídeo ID: (\d+)", json.loads(request.data.decode("utf-8"))["prompt"]
+                                     .split("Contexto recuperado dos vídeos:")[-1])[0] + "].")
+        bot = TrendBot(_Retriever([]), metrics=self.corpus, mode="cego")
+
+        bot.ask("Que tipo de humor aparece nos vídeos de bolo?")
+        self.assertEqual({card["id"] for card in bot._last_cards}, {"101"})
+
+        bot.ask("e sobre pudim?")
+        self.assertEqual(bot._diagnostics["resolved_question"], "Que tipo de humor aparece nos vídeos de pudim?")
+        self.assertEqual({card["id"] for card in bot._last_cards}, {"102"})
+
+        bot.ask("o que esses vídeos têm em comum?")
+        self.assertEqual(bot._diagnostics["follow_up"], "mesmos_videos")
+        self.assertEqual({card["id"] for card in bot._last_cards}, {"102"})
+
+    def test_saudacao_explica_o_que_o_bot_faz(self):
+        answer = TrendBot(_Retriever([]), metrics=self.corpus, mode="cego").ask("oi")
+        self.assertIn("e sobre futebol?", answer)
+
+    def test_citacoes_em_outros_formatos_sao_normalizadas(self):
+        texto = TrendBot._normalize_citations("Exemplo (Vídeo ID 1234567, 7654321) e [Vídeos IDs: 1111111].")
+
+        self.assertEqual(texto, "Exemplo [Vídeo ID: 1234567] [Vídeo ID: 7654321] e [Vídeo ID: 1111111].")
+
+    @patch("src.bot.urllib.request.urlopen")
+    def test_tempo_esgotado_mostra_trechos_em_vez_de_erro(self, mock_urlopen):
+        mock_urlopen.side_effect = TimeoutError("timed out")
+        bot = TrendBot(_Retriever(self.documents), metrics=self.corpus, mode="cego")
+
+        answer = bot.ask("Que tipo de receita aparece nos vídeos?")
+
+        self.assertIn("não terminou a análise", answer)
+        self.assertIn("[Vídeo ID: 101]", answer)
+
+    def test_cartao_resume_a_analise_visual(self):
+        resumo = BlindCorpus._visual_summary(
+            '{"camera_shot_scale": "close-up", "quantidade_pessoas": 1, '
+            '"texto_escrito_sobreposto_conteudo": "Chegou a vez dos nerds"}')
+
+        self.assertEqual(resumo, 'plano close-up; 1 pessoa(s); texto na tela: "Chegou a vez dos nerds"')
+
+    @patch("src.bot.urllib.request.urlopen")
     def test_numeros_inventados_sao_corrigidos_ou_descartados(self, mock_urlopen):
         mock_urlopen.return_value = _Response("O vídeo teve 1,2 milhão de visualizações [Vídeo ID: 101].")
         bot = TrendBot(_Retriever(self.documents), metrics=self.corpus, mode="cego")
 
-        answer = bot.ask("Qual vídeo de receita tem mais visualizações?")
+        answer = bot.ask("O que faz um vídeo de receita ter mais visualizações?")
 
         self.assertEqual(mock_urlopen.call_count, 2)
         self.assertIn("retire os números", self._prompts(mock_urlopen)[1])
@@ -240,7 +339,7 @@ class TestBotCego(unittest.TestCase):
         log = AnswerLog(log_dir, model="llama3", session="teste")
         bot = TrendBot(_Retriever(self.documents), metrics=self.corpus, mode="cego", answer_log=log)
 
-        bot.ask("Qual vídeo de receita tem mais visualizações?")
+        bot.ask("O que faz um vídeo de receita ter mais visualizações?")
         log.close()
         output, rows = exportar_verificacao.export(log_dir, os.path.join(log_dir, "planilha.csv"))
 
@@ -256,7 +355,8 @@ class TestBotCego(unittest.TestCase):
 
     def test_prompt_cego_proibe_numeros_e_pede_profundidade(self):
         self.assertIn("Nunca escreva números de visualizações", BLIND_PROMPT_TEMPLATE)
-        self.assertIn("Leitura para quem quer criar", BLIND_PROMPT_TEMPLATE)
+        self.assertIn("conversa com quem cria conteúdo", BLIND_PROMPT_TEMPLATE)
+        self.assertIn("dica prática", BLIND_PROMPT_TEMPLATE)
         self.assertIn("[Vídeo ID: 123]", BLIND_PROMPT_TEMPLATE)
 
 

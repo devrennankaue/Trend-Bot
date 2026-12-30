@@ -19,6 +19,36 @@ def checar_conexao_ollama(ollama_url: str = "http://localhost:11434", timeout: f
         return False
 
 
+def modelos_instalados(ollama_url: str = "http://localhost:11434", timeout: float = 2.0) -> list:
+    """Nomes dos modelos baixados no Ollama ([] se o Ollama não responder)."""
+    try:
+        with urllib.request.urlopen(f"{ollama_url}/api/tags", timeout=timeout) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        return [model.get("name", "") for model in data.get("models", [])]
+    except Exception:
+        return []
+
+
+def escolher_modelo(preferido: str, alternativas=(), ollama_url: str = "http://localhost:11434"):
+    """Devolve (modelo, aviso). Usa o preferido se estiver instalado; senão, o primeiro
+    das alternativas que estiver. "llama3" e "llama3:latest" contam como o mesmo modelo."""
+    instalados = modelos_instalados(ollama_url)
+    if not instalados:
+        return preferido, ""
+
+    def instalado(nome):
+        return next((item for item in instalados
+                     if item == nome or item == f"{nome}:latest"), None)
+
+    if instalado(preferido):
+        return preferido, ""
+    for nome in alternativas:
+        if instalado(nome):
+            return nome, (f"O modelo '{preferido}' não está instalado; usando '{nome}'. "
+                          f"Para usar o modelo leve: ollama pull {preferido}")
+    return preferido, f"O modelo '{preferido}' não está instalado. Rode: ollama pull {preferido}"
+
+
 def limpar_memoria_gpu(model_name: Optional[str] = None, ollama_url: str = "http://localhost:11434"):
     """
     Otimização de Hardware para NVIDIA RTX 4060 Ti e processadores modernos:

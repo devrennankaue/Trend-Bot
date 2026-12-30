@@ -58,7 +58,7 @@
       • Alternativas no dataset: Qual a diferença entre os vídeos de futebol e novelas? ou Qual a diferença entre os vídeos de funk e sertanejo?
   17. Em que outros contextos o áudio de [música] aparece além de [uso principal]?
       • Pronta para perguntar: Em que outros contextos o áudio de Suspense, horror, piano and music box aparece além de crimes e mistérios?
-      • Alternativa no dataset: Em que outros contextos o áudio de som original - TV Globo aparece além das transmissões oficiais?
-  18. Que tópicos estão associados ao conteúdo de [categoria]?
+      • Alternativa no dataset:extos o áudio de som original - TV Globo aparece além das transmissões oficiais?
+  18. Que tópicos estão associados ao conteúdo de [categor Em que outros contia]?
       • Pronta para perguntar: Que tópicos estão associados ao conteúdo de marketing digital?
       • Alternativa no dataset: Que tópicos estão associados ao conteúdo de games?

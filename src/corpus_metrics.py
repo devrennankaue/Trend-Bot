@@ -138,6 +138,26 @@ class CorpusMetrics:
                 "isso não é uma classificação revisada de conteúdo.")
 
     @staticmethod
+    def _topic_parts(topic):
+        """Separa temas compostos ("esportes e futebol") em partes buscadas separadamente."""
+        parts = [part.strip() for part in re.split(r"\s*,\s*|\s+(?:e|ou)\s+", topic)
+                 if len(part.strip()) >= 3]
+        return parts or [topic]
+
+    @classmethod
+    def _topic_regex(cls, topic, whole_word=False):
+        """Expressão que encontra o tema ou qualquer uma de suas partes."""
+        # "bbb26" também encontra "bbb 26".
+        alternatives = "|".join(re.sub(r"^([a-z]+)(\d+)$", r"\1 ?\2", re.escape(part)) for part in
+                                sorted(cls._topic_parts(topic), key=len, reverse=True))
+        return re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)" if whole_word else alternatives)
+
+    @classmethod
+    def _topic_label(cls, topic):
+        """Nome do tema nas respostas: 'esportes' ou 'futebol' para temas compostos."""
+        return "' ou '".join(cls._topic_parts(topic))
+
+    @staticmethod
     def _topic_from_question(normalized):
         match = re.search(r"\b(?:sobre|a respeito de)\s+(.+)", normalized)
         if match and not re.search(r"\b(o que|quais videos|que assuntos|que temas|falando|falam|"
@@ -155,12 +175,14 @@ class CorpusMetrics:
 
     def _topic_answer(self, topic, rows):
         fields = ("postagem", "resumo", "descricaoVideo", "transcricaoVideo")
+        pattern = self._topic_regex(topic)
+        label = self._topic_label(topic)
         matches = [row for row in rows if any(
-            topic in self._normalize(self._value(row, field)) for field in fields
+            pattern.search(self._normalize(self._value(row, field))) for field in fields
         )]
         self.last_match_count = len(matches)
         if not matches:
-            return f"Não encontrei menções a '{topic}' nos textos dos {len(rows)} vídeos do corpus selecionado."
+            return f"Não encontrei menções a '{label}' nos textos dos {len(rows)} vídeos do corpus selecionado."
         selected = []
         seen_ids = set()
         for row in self._order_topic_matches(matches):
@@ -174,19 +196,19 @@ class CorpusMetrics:
                              "url": self._value(row, "URL")})
             if len(selected) == 3:
                 break
-        self.last_topic_report = {"topic": topic, "count": len(matches),
+        self.last_topic_report = {"topic": topic, "label": label, "count": len(matches),
                                   "videos": selected, "selection": self.EXAMPLE_SELECTION}
         lines = []
         for video in selected:
             line = f"- [Vídeo ID: {video['id']}] {video['summary'] or 'O resumo não descreve o vídeo.'}"
             caption = video["caption"]
-            if topic in self._normalize(caption):
+            if pattern.search(self._normalize(caption)):
                 line += f" Postagem: “{caption[:180]}{'…' if len(caption) > 180 else ''}”"
             link = video["url"]
             if link:
                 line += f" Link: {link}"
             lines.append(line)
-        return (f"Encontrei {len(matches)} vídeos que mencionam '{topic}' nos textos do corpus selecionado. "
+        return (f"Encontrei {len(matches)} vídeos que mencionam '{label}' nos textos do corpus selecionado. "
                 f"Exemplos entre os {self.EXAMPLE_SELECTION}:\n" + "\n".join(lines) +
                 "\nA busca cobre postagens e descrições dos vídeos; não resume opiniões dos comentários.")
 
@@ -212,7 +234,8 @@ class CorpusMetrics:
 
     def _creator_topic_answer(self, topic):
         fields = ("postagem", "resumo", "descricaoVideo", "transcricaoVideo")
-        topic_pattern = re.compile(r"(?<!\w)" + re.escape(topic) + r"(?!\w)")
+        topic_pattern = self._topic_regex(topic, whole_word=True)
+        label = self._topic_label(topic)
         creators = {}
         matching_ids = set()
         with open(self.csv_path, encoding="utf-8-sig", newline="") as csv_file:
@@ -231,24 +254,39 @@ class CorpusMetrics:
                     continue
                 key = creator_id or self._normalize(display)
                 name = f"@{handle.lstrip('@')}" if handle else (display or f"Criador ID {creator_id}")
-                creator = creators.setdefault(key, {"name": name,
-                                                "ids": []})
+                creator = creators.setdefault(key, {"name": name, "ids": [], "terms": Counter(),
+                                                    "example": ""})
                 creator["ids"].append(video_id)
+                labels = set(re.findall(r"[a-z]{4,}", self._normalize(self._value(row, "assuntos_llm"))))
+                creator["terms"].update(labels - self.TOPIC_STOPWORDS -
+                                        set(re.findall(r"[a-z]{4,}", topic)))
+                if not creator["example"]:
+                    summary = self._factual_summary(row)
+                    if summary:
+                        creator["example"] = re.split(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ])", summary)[0]
 
         self.last_match_count = len(matching_ids)
         if not matching_ids:
-            return f"Não encontrei vídeos que mencionem '{topic}' no corpus selecionado."
+            return f"Não encontrei vídeos que mencionem '{label}' no corpus selecionado."
         if not creators:
-            return (f"Encontrei {len(matching_ids)} vídeos que mencionam '{topic}', "
+            return (f"Encontrei {len(matching_ids)} vídeos que mencionam '{label}', "
                     "mas nenhum tem criador identificado no CSV.")
         leaders = sorted(creators.values(), key=lambda creator: (-len(creator["ids"]),
                                                               creator["name"].casefold()))[:5]
         lines = []
         for creator in leaders:
-            examples = ", ".join(f"[Vídeo ID: {video_id}]" for video_id in creator["ids"][:2])
-            lines.append(f"- {creator['name']}: {len(creator['ids'])} vídeo(s). Exemplo: {examples}.")
+            line = f"- {creator['name']}: {len(creator['ids'])} vídeo(s)."
+            terms = [term for term, _ in creator["terms"].most_common(3)]
+            if terms:
+                line += f" Assuntos frequentes: {', '.join(terms)}."
+            sources = ", ".join(f"[Vídeo ID: {video_id}]" for video_id in creator["ids"][:2])
+            if creator["example"]:
+                line += f" Exemplo: {creator['example']} {sources}"
+            else:
+                line += f" Exemplos: {sources}."
+            lines.append(line)
         attributed = sum(len(creator["ids"]) for creator in creators.values())
-        return (f"No corpus selecionado, {len(matching_ids)} vídeos mencionam '{topic}'. "
+        return (f"No corpus selecionado, {len(matching_ids)} vídeos mencionam '{label}'. "
                 f"Criadores com mais vídeos nesse recorte:\n" + "\n".join(lines) +
                 f"\nA contagem usa {attributed} vídeos com criador identificado, um por postagem. "
                 "Uma menção ao tema não significa que ele seja o assunto principal do vídeo.")
@@ -275,7 +313,8 @@ class CorpusMetrics:
         term_sources = {}
         labeled = 0
         fields = ("assuntos_llm", "postagem", "resumo", "descricaoVideo", "transcricaoVideo")
-        topic_pattern = re.compile(r"(?<!\w)" + re.escape(topic) + r"(?!\w)")
+        topic_pattern = self._topic_regex(topic, whole_word=True)
+        label = self._topic_label(topic)
         with open(self.csv_path, encoding="utf-8-sig", newline="") as csv_file:
             for row in csv.DictReader(csv_file):
                 video_id = self._value(row, "IDPostagemFonte")
@@ -297,17 +336,17 @@ class CorpusMetrics:
 
         if not target_ids:
             self.last_match_count = 0
-            return f"Não encontrei menções textuais a '{topic}' no corpus selecionado."
+            return f"Não encontrei menções textuais a '{label}' no corpus selecionado."
         self.last_match_count = len(target_ids)
         video_label = "vídeo" if len(target_ids) == 1 else "vídeos"
         common_terms = terms_by_video.most_common(6)
         if not common_terms:
-            return (f"Encontrei {len(target_ids)} {video_label} com menção textual a '{topic}', mas "
+            return (f"Encontrei {len(target_ids)} {video_label} com menção textual a '{label}', mas "
                     "os rótulos de assuntos desses vídeos não permitem listar termos associados.")
         lines = []
         for term, count in common_terms:
             lines.append(f"- {term}: {count} vídeo(s), por exemplo [Vídeo ID: {term_sources[term]}].")
-        return (f"Encontrei {len(target_ids)} {video_label} com menção textual a '{topic}' no corpus selecionado. "
+        return (f"Encontrei {len(target_ids)} {video_label} com menção textual a '{label}' no corpus selecionado. "
                 f"Termos recorrentes nos rótulos de assuntos de {labeled} desses vídeos:\n" +
                 "\n".join(lines) +
                 "\nA contagem é por vídeo. Os rótulos são automáticos e não cobrem todos os registros. "
@@ -326,9 +365,11 @@ class CorpusMetrics:
 
     def _people_topic_answer(self, topic):
         fields = ("postagem", "resumo", "descricaoVideo", "transcricaoVideo")
+        pattern = self._topic_regex(topic)
+        topic = self._topic_label(topic)
         with open(self.csv_path, encoding="utf-8-sig", newline="") as csv_file:
             matches = [row for row in csv.DictReader(csv_file) if any(
-                topic in self._normalize(self._value(row, field)) for field in fields
+                pattern.search(self._normalize(self._value(row, field))) for field in fields
             )]
         self.last_match_count = len(matches)
         described = list({self._value(row, "IDPostagemFonte"): self._value(row, "descricaoVideo")
